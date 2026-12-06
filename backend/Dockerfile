@@ -10,7 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     tesseract-ocr-hin \
     chromium \
     fonts-noto-core \
-    fonts-noto-extra \
+    fonts-dejavu-core \
     libgl1 \
     libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
