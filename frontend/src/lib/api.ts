@@ -1,6 +1,11 @@
 "use client";
 
-const RAW_API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "").trim().replace(/\/+$/, "");
+const DEFAULT_PROD_API = process.env.NEXT_PUBLIC_VERCEL_ENV
+  ? "https://gsboosteryoutubelink.onrender.com"
+  : "";
+const RAW_API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || DEFAULT_PROD_API)
+  .trim()
+  .replace(/\/+$/, "");
 export const API_BASE_URL = RAW_API_BASE;
 export const API_PREFIX = RAW_API_BASE ? `${RAW_API_BASE}/api/v1` : "/api/v1";
 

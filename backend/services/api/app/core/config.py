@@ -21,8 +21,8 @@ class Settings(BaseSettings):
     APP_NAME: str = "BoardVerse AI"
     API_V1_PREFIX: str = "/api/v1"
     SECRET_KEY: str = "boardverse-dev-secret-change-in-production-64-bytes-minimum-key"
-    CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
-    CORS_ORIGIN_REGEX: str = ""
+    CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000,http://localhost:3100,http://127.0.0.1:3100"
+    CORS_ORIGIN_REGEX: str = r"https://.*\.vercel\.app"
     PUBLIC_BASE_URL: str = "http://localhost:3000"
     API_BASE_URL: str = "http://localhost:8000"
 

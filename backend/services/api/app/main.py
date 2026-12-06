@@ -70,6 +70,17 @@ def create_app() -> FastAPI:
             },
         )
 
+    @app.get("/")
+    def root():
+        return {
+            "status": "ok",
+            "service": "boardverse-api",
+            "env": settings.APP_ENV,
+            "health": "/health",
+            "docs": "/docs",
+            "api_prefix": settings.API_V1_PREFIX,
+        }
+
     @app.get("/health")
     def health():
         return {"status": "ok", "service": "boardverse-api", "env": settings.APP_ENV}
