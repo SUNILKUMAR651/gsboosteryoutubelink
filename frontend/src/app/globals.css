@@ -1,0 +1,69 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@import "katex/dist/katex.min.css";
+
+:root {
+  --bv-bg: #FAF9F6;
+  --bv-surface: #FFFFFF;
+  --bv-surface-muted: #F4F2EC;
+  --bv-text: #0F172A;
+  --bv-muted: #475569;
+  --bv-border: #E2E8F0;
+  --bv-emerald: #064E3B;
+  --bv-emerald-hover: #047857;
+  --bv-mint: #34D399;
+}
+
+.dark {
+  --bv-bg: #08100D;
+  --bv-surface: #0F1B16;
+  --bv-surface-muted: #15261F;
+  --bv-text: #F1F5F9;
+  --bv-muted: #94A3B8;
+  --bv-border: #1E352C;
+  --bv-emerald: #10B981;
+  --bv-emerald-hover: #34D399;
+  --bv-mint: #34D399;
+}
+
+html,
+body {
+  background-color: var(--bv-bg);
+  color: var(--bv-text);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+/* TipTap editor clean prose styling */
+.ProseMirror {
+  outline: none;
+  min-height: 360px;
+}
+
+.ProseMirror h1,
+.ProseMirror h2,
+.ProseMirror h3 {
+  font-weight: 700;
+  color: #064e3b;
+  margin-top: 1.1em;
+  margin-bottom: 0.45em;
+}
+
+.dark .ProseMirror h1,
+.dark .ProseMirror h2,
+.dark .ProseMirror h3 {
+  color: #34d399;
+}
+
+.ProseMirror table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.75rem 0;
+}
+
+.ProseMirror td,
+.ProseMirror th {
+  border: 1px solid #cbd5e1;
+  padding: 6px 10px;
+}

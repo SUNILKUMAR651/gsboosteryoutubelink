@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BoardVerse Extraction Block Schema",
+  "type": "object",
+  "required": [
+    "block_id",
+    "block_type",
+    "original_text",
+    "latex",
+    "language",
+    "timestamp_start",
+    "timestamp_end",
+    "bounding_box",
+    "reading_order",
+    "confidence",
+    "source_frame_id",
+    "source_image_reference",
+    "uncertain_regions",
+    "previous_block_reference"
+  ],
+  "properties": {
+    "block_id": { "type": "string" },
+    "block_type": {
+      "type": "string",
+      "enum": [
+        "heading",
+        "paragraph",
+        "question",
+        "equation",
+        "solution_step",
+        "table",
+        "diagram",
+        "annotation",
+        "code",
+        "correction",
+        "unknown"
+      ]
+    },
+    "original_text": { "type": "string" },
+    "latex": { "type": ["string", "null"] },
+    "language": { "type": "string" },
+    "timestamp_start": { "type": "number", "minimum": 0 },
+    "timestamp_end": { "type": "number", "minimum": 0 },
+    "bounding_box": {
+      "type": "object",
+      "required": ["x", "y", "width", "height"],
+      "properties": {
+        "x": { "type": "number", "minimum": 0 },
+        "y": { "type": "number", "minimum": 0 },
+        "width": { "type": "number", "minimum": 0 },
+        "height": { "type": "number", "minimum": 0 }
+      }
+    },
+    "reading_order": { "type": "integer", "minimum": 0 },
+    "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+    "source_frame_id": { "type": "string" },
+    "source_image_reference": { "type": "string" },
+    "uncertain_regions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string" },
+          "reason": { "type": "string" },
+          "bounding_box": { "type": "object" }
+        }
+      }
+    },
+    "previous_block_reference": { "type": ["string", "null"] },
+    "source_channel": {
+      "type": "string",
+      "enum": ["board", "audio_transcript"],
+      "default": "board"
+    },
+    "svg_markup": { "type": ["string", "null"] },
+    "math_warning": { "type": ["string", "null"] }
+  }
+}

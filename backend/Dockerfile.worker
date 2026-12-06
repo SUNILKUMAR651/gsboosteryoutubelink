@@ -1,0 +1,18 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    tesseract-ocr \
+    tesseract-ocr-hin \
+    fonts-noto-core \
+    fonts-noto-extra \
+    libgl1 \
+    libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt && playwright install chromium
+
+COPY . .
+CMD ["celery", "-A", "services.worker.celery_app", "worker", "--loglevel=info", "-Q", "ingestion,frames,vision,ocr,ai_vision,reconstruction,verification,pdf,cleanup"]
