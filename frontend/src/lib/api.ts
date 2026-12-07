@@ -1,7 +1,7 @@
 "use client";
 
 const DEFAULT_PROD_API = process.env.NEXT_PUBLIC_VERCEL_ENV
-  ? "https://gsboosteryoutubelink.onrender.com"
+  ? "https://gsbooster-backend.onrender.com"
   : "";
 const RAW_API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || DEFAULT_PROD_API)
   .trim()

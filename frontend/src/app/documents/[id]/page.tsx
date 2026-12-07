@@ -55,7 +55,12 @@ export default function DocumentStudioPage() {
 
   const loadDocument = useCallback(async () => {
     try {
-      const data = await apiFetch(`/documents/${docId}`);
+      const shareToken =
+        typeof window !== "undefined"
+          ? new URLSearchParams(window.location.search).get("share_token")
+          : null;
+      const query = shareToken ? `?share_token=${encodeURIComponent(shareToken)}` : "";
+      const data = await apiFetch(`/documents/${docId}${query}`);
       setDoc(data);
       if (!selectedBlock && data.blocks?.length > 0) {
         setSelectedBlock(data.blocks[0]);

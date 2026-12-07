@@ -5,7 +5,7 @@ const nextConfig = {
   },
   async rewrites() {
     const defaultTarget = process.env.VERCEL
-      ? "https://gsboosteryoutubelink.onrender.com"
+      ? "https://gsbooster-backend.onrender.com"
       : "http://127.0.0.1:8000";
     const apiBase = (
       process.env.BACKEND_API_URL ||

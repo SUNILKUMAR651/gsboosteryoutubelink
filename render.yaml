@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: boardverse-api
+    name: gsbooster-backend
     runtime: docker
     rootDir: backend
     dockerfilePath: ./Dockerfile
@@ -17,7 +17,7 @@ services:
       - key: PUBLIC_BASE_URL
         value: https://your-frontend.vercel.app
       - key: API_BASE_URL
-        value: https://gsboosteryoutubelink.onrender.com
+        value: https://gsbooster-backend.onrender.com
       - key: CORS_ORIGINS
         value: https://your-frontend.vercel.app,http://localhost:3000,http://localhost:3100
       - key: CORS_ORIGIN_REGEX
