@@ -2,8 +2,6 @@
 @tailwind components;
 @tailwind utilities;
 
-@import "katex/dist/katex.min.css";
-
 :root {
   --bv-bg: #FAF9F6;
   --bv-surface: #FFFFFF;
