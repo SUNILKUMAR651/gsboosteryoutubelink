@@ -1,15 +1,21 @@
 from __future__ import annotations
 
+import os
+import shutil
+import tempfile
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
 import cv2
+import httpx
 from sqlalchemy.orm import Session
 
 from services.api.app.core.config import get_settings
+from services.api.app.core.security import validate_safe_external_url
 from services.api.app.db.models import (
     BoardEvent,
     BoardRegion,
@@ -38,7 +44,7 @@ from services.reconstruction.diagram_extractor import extract_board_diagrams
 from services.reconstruction.temporal import FrameObservation, reconstruct_temporal_board_history
 from services.reconstruction.verifier import run_second_pass_verification
 from services.vision.extractor import extract_adaptive_frames_for_chunk
-from services.vision.ingestion import ingest_video_file
+from services.vision.ingestion import ALLOWED_VIDEO_EXTENSIONS, ingest_video_file, validate_video_magic_bytes
 
 _ACTIVE_LOCAL_THREADS: Dict[str, threading.Thread] = {}
 
@@ -97,16 +103,46 @@ def execute_lecture_job(job_id: str) -> Dict[str, Any]:
         job.started_at = job.started_at or _utcnow()
         _update_job_progress(db, job, status="validating", stage_label="Validating lecture.", progress_pct=5.0)
 
+        download_error: Optional[str] = None
         if not source.storage_path or not Path(source.storage_path).exists():
-            # Optional authorized yt-dlp path ONLY if explicitly permitted and configured
-            if source.source_url and settings.ALLOW_AUTHORIZED_YTDLP:
-                downloaded = _download_authorized_youtube_video(source.source_url, settings.storage_root / "uploads" / f"{source.id}.mp4")
+            if source.source_url:
+                _update_job_progress(
+                    db,
+                    job,
+                    status="validating",
+                    stage_label="Fetching authorized lecture stream...",
+                    progress_pct=7.0,
+                )
+                dest_stem = settings.storage_root / "uploads" / source.id
+                downloaded: Optional[Path] = None
+                if source.source_type == "cloud_url":
+                    downloaded, download_error = _download_cloud_video(
+                        source.source_url,
+                        dest_stem,
+                        max_bytes=settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024,
+                    )
+                    if not downloaded and settings.ALLOW_AUTHORIZED_YTDLP:
+                        downloaded, ytdlp_err = _download_authorized_youtube_video(source.source_url, dest_stem)
+                        if ytdlp_err and not downloaded:
+                            download_error = ytdlp_err
+                elif source.source_type == "youtube_playlist" and not source.external_video_id:
+                    download_error = (
+                        "Playlist URLs require choosing an individual lecture video first. "
+                        "Click Validate URL and select a video, or paste a direct lecture link."
+                    )
+                elif settings.ALLOW_AUTHORIZED_YTDLP:
+                    downloaded, download_error = _download_authorized_youtube_video(source.source_url, dest_stem)
+                else:
+                    download_error = (
+                        "Direct stream download from external URLs is disabled on this server (ALLOW_AUTHORIZED_YTDLP=false)."
+                    )
+
                 if downloaded:
                     source.storage_path = str(downloaded)
                     db.commit()
 
         if not source.storage_path or not Path(source.storage_path).exists():
-            msg = (
+            msg = download_error or (
                 "No local or authorized downloadable media stream is available for this lecture URL. "
                 "Please upload your authorized MP4/MKV/WebM/MOV recording to process visual board frames."
             )
@@ -655,23 +691,109 @@ def execute_lecture_job(job_id: str) -> Dict[str, Any]:
         db.close()
 
 
-def _download_authorized_youtube_video(url: str, dest_path: Path) -> Optional[Path]:
+def _download_cloud_video(url: str, dest_stem: Path, max_bytes: int) -> Tuple[Optional[Path], Optional[str]]:
+    """Stream an authorized, SSRF-validated direct video URL (MP4/MKV/WebM/MOV) to disk."""
+    dest_path: Optional[Path] = None
+    try:
+        clean_url = validate_safe_external_url(url)
+        ext = Path(urlparse(clean_url).path).suffix.lower()
+        if ext not in ALLOWED_VIDEO_EXTENSIONS:
+            ext = ".mp4"
+        dest_stem.parent.mkdir(parents=True, exist_ok=True)
+        dest_path = dest_stem.with_suffix(ext)
+
+        total = 0
+        with httpx.stream("GET", clean_url, follow_redirects=True, timeout=60.0) as resp:
+            validate_safe_external_url(str(resp.url))
+            if resp.status_code >= 400:
+                return None, f"Remote media URL returned HTTP {resp.status_code}."
+            ctype = (resp.headers.get("content-type") or "").lower()
+            if "text/html" in ctype:
+                return None, "URL returned an HTML webpage rather than a direct video stream."
+            with dest_path.open("wb") as out_fh:
+                for chunk in resp.iter_bytes(chunk_size=1024 * 1024):
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if total > max_bytes:
+                        out_fh.close()
+                        dest_path.unlink(missing_ok=True)
+                        return None, "Remote video exceeds maximum allowed file size."
+                    out_fh.write(chunk)
+
+        validate_video_magic_bytes(dest_path)
+        return dest_path, None
+    except Exception as exc:
+        if dest_path is not None:
+            dest_path.unlink(missing_ok=True)
+        return None, f"Could not download cloud video URL: {exc}"
+
+
+def _download_authorized_youtube_video(url: str, dest_stem: Path) -> Tuple[Optional[Path], Optional[str]]:
     """Download public, non-DRM YouTube video ONLY when ALLOW_AUTHORIZED_YTDLP=true."""
+    settings = get_settings()
+    cookie_path: Optional[Path] = None
     try:
         import yt_dlp
 
-        dest_path.parent.mkdir(parents=True, exist_ok=True)
-        ydl_opts = {
-            "format": "best[ext=mp4]/best",
-            "outtmpl": str(dest_path),
+        validate_safe_external_url(url)
+        dest_stem.parent.mkdir(parents=True, exist_ok=True)
+        # Support either a stem path or a legacy .mp4 path passed by callers/tests
+        stem = dest_stem.with_suffix("") if dest_stem.suffix.lower() in ALLOWED_VIDEO_EXTENSIONS else dest_stem
+        expected_mp4 = stem.with_suffix(".mp4")
+
+        ydl_opts: Dict[str, Any] = {
+            "format": "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[height<=720]/best",
+            "merge_output_format": "mp4",
+            "outtmpl": f"{stem}.%(ext)s",
             "quiet": True,
+            "no_warnings": True,
             "noplaylist": True,
+            "socket_timeout": 25,
+            "retries": 2,
+            "max_filesize": settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024,
         }
+        if shutil.which("node"):
+            ydl_opts["js_runtimes"] = {"node": {}}
+
+        cookies_txt = (settings.YTDLP_COOKIES_TXT or "").strip()
+        if cookies_txt:
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt", delete=False) as tf:
+                tf.write(cookies_txt)
+                cookie_path = Path(tf.name)
+            ydl_opts["cookiefile"] = str(cookie_path)
+
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             ydl.download([url])
-        return dest_path if dest_path.exists() else None
-    except Exception:
-        return None
+
+        if expected_mp4.exists():
+            return expected_mp4, None
+        for cand in sorted(stem.parent.glob(f"{stem.name}.*")):
+            if cand.suffix.lower() in ALLOWED_VIDEO_EXTENSIONS and cand.exists():
+                return cand, None
+        return None, "Downloaded media did not produce a supported MP4/MKV/WebM/MOV file."
+    except Exception as exc:
+        err = str(exc).replace("ERROR:", "").strip()
+        lower = err.lower()
+        if "confirm you're not a bot" in lower or "confirm you’re not a bot" in lower or "sign in to confirm" in lower:
+            return (
+                None,
+                "YouTube blocked automated download from the cloud server IP (bot verification required). "
+                "Please upload your authorized MP4/MKV/WebM/MOV recording directly, or configure YTDLP_COOKIES_TXT on the backend.",
+            )
+        if "private video" in lower or "drm" in lower or "members-only" in lower:
+            return (
+                None,
+                "This video is private, members-only, or DRM-protected and cannot be downloaded automatically. "
+                "Please upload an authorized local recording instead.",
+            )
+        return None, f"Could not fetch lecture video from URL: {err[:220] or 'stream unavailable'}. Please try uploading the MP4/MKV/WebM/MOV file directly."
+    finally:
+        if cookie_path is not None:
+            try:
+                os.unlink(cookie_path)
+            except OSError:
+                pass
 
 
 def dispatch_lecture_job(job_id: str) -> str:

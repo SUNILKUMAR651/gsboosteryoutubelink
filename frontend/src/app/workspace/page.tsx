@@ -83,6 +83,16 @@ const PIPELINE_STAGES = [
   "generating_pdf",
 ];
 
+const TERMINAL_JOB_STATUSES = ["completed", "failed", "cancelled", "paused_credit_limit"];
+
+function inferUrlSourceType(rawUrl: string): string {
+  const lower = rawUrl.toLowerCase();
+  if (lower.includes("list=") && !lower.includes("v=")) return "youtube_playlist";
+  if (lower.includes("/shorts/")) return "youtube_shorts";
+  if (lower.includes("youtu.be") || lower.includes("youtube.com")) return "youtube_video";
+  return "cloud_url";
+}
+
 type SidebarView =
   | "new"
   | "dashboard"
@@ -177,13 +187,28 @@ export default function WorkspacePage() {
     loadWorkspaceData();
   }, [loadWorkspaceData]);
 
-  // Connect real-time SSE stream whenever activeJob is in flight
+  // Connect real-time SSE stream whenever activeJob is in flight (with polling fallback)
   useEffect(() => {
     if (!activeJob?.job_id) return;
-    if (["completed", "failed", "cancelled", "paused_credit_limit"].includes(activeJob.status)) return;
+    if (TERMINAL_JOB_STATUSES.includes(activeJob.status)) return;
 
     const controller = new AbortController();
     const token = getAuthToken();
+    let active = true;
+
+    const pollTimer = window.setInterval(async () => {
+      if (!active) return;
+      try {
+        const latest = await apiFetch(`/jobs/${activeJob.job_id}`);
+        if (!active) return;
+        setActiveJob(latest);
+        if (latest.status === "completed") {
+          loadWorkspaceData();
+        }
+      } catch {
+        // ignore transient poll failure
+      }
+    }, 3000);
 
     (async () => {
       try {
@@ -216,36 +241,39 @@ export default function WorkspacePage() {
           }
         }
       } catch {
-        // SSE closed or aborted
+        // SSE closed or aborted; polling fallback remains active until terminal status
       }
     })();
 
-    return () => controller.abort();
+    return () => {
+      active = false;
+      window.clearInterval(pollTimer);
+      controller.abort();
+    };
   }, [activeJob?.job_id, activeJob?.status, loadWorkspaceData]);
 
-  const handleValidateUrl = async () => {
-    if (!urlInput.trim()) return;
+  const validateAndLoadUrl = async (targetUrl: string) => {
+    const clean = targetUrl.trim();
+    if (!clean) return;
     setErrorMessage(null);
     setValidatingUrl(true);
     try {
-      const sourceType = urlInput.includes("list=") && !urlInput.includes("v=")
-        ? "youtube_playlist"
-        : urlInput.includes("/shorts/")
-        ? "youtube_shorts"
-        : urlInput.includes("youtu")
-        ? "youtube_video"
-        : "cloud_url";
+      const sourceType = inferUrlSourceType(clean);
       const res = await apiFetch("/lectures/validate", {
         method: "POST",
-        body: JSON.stringify({ source_type: sourceType, url: urlInput.trim() }),
+        body: JSON.stringify({ source_type: sourceType, url: clean }),
       });
       setValidatedMeta(res);
-      if (!title) setTitle(res.title);
+      if (!title || res.source_type !== "youtube_playlist") setTitle(res.title);
     } catch (err: any) {
       setErrorMessage(err.message);
     } finally {
       setValidatingUrl(false);
     }
+  };
+
+  const handleValidateUrl = async () => {
+    await validateAndLoadUrl(urlInput);
   };
 
   const handleUploadFiles = async (files: FileList | File[]) => {
@@ -296,7 +324,7 @@ export default function WorkspacePage() {
               source_type: "local_upload",
             }
           : {
-              source_type: validatedMeta?.source_type || "youtube_video",
+              source_type: validatedMeta?.source_type || inferUrlSourceType(urlInput.trim()),
               source_url: urlInput.trim(),
             };
 
@@ -736,6 +764,31 @@ export default function WorkspacePage() {
                                 <span>{w}</span>
                               </div>
                             ))}
+                            {validatedMeta.playlist_items?.length > 0 && (
+                              <div className="mt-2 space-y-1.5 border-t border-[var(--bv-border)] pt-2">
+                                <div className="font-semibold text-[11px] text-[var(--bv-text)]">
+                                  Select a lecture from this playlist:
+                                </div>
+                                <div className="max-h-40 space-y-1 overflow-y-auto">
+                                  {validatedMeta.playlist_items.map((item: any) => (
+                                    <button
+                                      key={item.video_id}
+                                      type="button"
+                                      onClick={() => {
+                                        const watchUrl = `https://www.youtube.com/watch?v=${item.video_id}`;
+                                        setUrlInput(watchUrl);
+                                        setTitle(item.title);
+                                        validateAndLoadUrl(watchUrl);
+                                      }}
+                                      className="flex w-full items-center justify-between rounded-lg border border-[var(--bv-border)] bg-[var(--bv-surface)] px-2.5 py-1.5 text-left text-[11px] hover:border-emerald-600"
+                                    >
+                                      <span className="truncate font-medium">{item.title}</span>
+                                      <span className="ml-2 shrink-0 text-emerald-700 dark:text-emerald-400">Select</span>
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
                           </div>
                         </div>
                       )}

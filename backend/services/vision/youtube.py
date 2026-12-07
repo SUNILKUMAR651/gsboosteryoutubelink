@@ -101,9 +101,24 @@ def validate_lecture_source_url(source_type: str, url: str) -> SourceValidationR
         warnings: List[str] = []
         try:
             head = httpx.head(clean_url, follow_redirects=True, timeout=8.0)
-            available = head.status_code < 400
-            if not available:
-                warnings.append(f"Cloud storage returned HTTP {head.status_code}.")
+            validate_safe_external_url(str(head.url))
+            if head.status_code in {403, 405}:
+                probe = httpx.get(
+                    clean_url,
+                    headers={"Range": "bytes=0-1023"},
+                    follow_redirects=True,
+                    timeout=8.0,
+                )
+                validate_safe_external_url(str(probe.url))
+                available = probe.status_code < 400
+                if not available:
+                    warnings.append(f"Cloud storage returned HTTP {probe.status_code}.")
+            else:
+                available = head.status_code < 400
+                if not available:
+                    warnings.append(f"Cloud storage returned HTTP {head.status_code}.")
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
         except httpx.HTTPError:
             warnings.append("Could not reach remote cloud storage URL directly from this host.")
         return SourceValidationResult(
@@ -186,7 +201,12 @@ def validate_lecture_source_url(source_type: str, url: str) -> SourceValidationR
         except httpx.HTTPError as exc:
             warnings.append(f"YouTube Data API request failed: {exc}")
     else:
-        warnings.append("YOUTUBE_API_KEY not configured; falling back to public YouTube oEmbed metadata lookup.")
+        if settings.ALLOW_AUTHORIZED_YTDLP:
+            warnings.append(
+                "YOUTUBE_API_KEY not configured; using public YouTube oEmbed metadata lookup (duration will be probed from the media stream)."
+            )
+        else:
+            warnings.append("YOUTUBE_API_KEY not configured; falling back to public YouTube oEmbed metadata lookup.")
         if video_id:
             try:
                 oembed = httpx.get(
@@ -206,10 +226,14 @@ def validate_lecture_source_url(source_type: str, url: str) -> SourceValidationR
                 warnings.append("YouTube oEmbed metadata lookup could not reach network.")
 
     direct_permitted = bool(settings.ALLOW_AUTHORIZED_YTDLP and available)
-    if not direct_permitted:
+    if not direct_permitted and not settings.ALLOW_AUTHORIZED_YTDLP:
         warnings.append(
             "Direct stream download from YouTube is disabled unless authorized (ALLOW_AUTHORIZED_YTDLP=true). "
             "Upload your authorized local MP4/MKV/WebM/MOV recording or cloud storage file to process frames."
+        )
+    elif playlist_id and not video_id and not playlist_items:
+        warnings.append(
+            "Playlist URLs without a selected video require YOUTUBE_API_KEY or pasting an individual lecture video link."
         )
 
     return SourceValidationResult(

@@ -15,13 +15,15 @@ services:
       - key: USE_LOCAL_TASK_RUNNER
         value: "true"
       - key: PUBLIC_BASE_URL
-        value: https://your-frontend.vercel.app
+        value: https://gsboosteryoutubelink-gfd9.vercel.app
       - key: API_BASE_URL
         value: https://gsbooster-backend.onrender.com
       - key: CORS_ORIGINS
-        value: https://your-frontend.vercel.app,http://localhost:3000,http://localhost:3100
+        value: https://gsboosteryoutubelink-gfd9.vercel.app,http://localhost:3000,http://localhost:3100
       - key: CORS_ORIGIN_REGEX
         value: https://.*\.vercel\.app
+      - key: ALLOW_AUTHORIZED_YTDLP
+        value: "true"
       - key: ALLOW_DEV_OTP_CODE
         value: "false"
       - key: ALLOW_TEST_BILLING_SIMULATION

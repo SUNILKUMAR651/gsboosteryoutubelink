@@ -64,7 +64,8 @@ class Settings(BaseSettings):
     ALLOW_DEV_OTP_CODE: bool = True
 
     YOUTUBE_API_KEY: str = ""
-    ALLOW_AUTHORIZED_YTDLP: bool = False
+    ALLOW_AUTHORIZED_YTDLP: bool = True
+    YTDLP_COOKIES_TXT: str = ""
 
     GEMINI_API_KEY: str = ""
     GEMINI_VISION_MODEL: str = ""

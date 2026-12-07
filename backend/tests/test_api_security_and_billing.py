@@ -209,3 +209,51 @@ def test_scenario_14_unauthorized_private_pdf_and_preview_slicing(tmp_path: Path
     assert total == 3
     assert len(PdfReader(str(prev_pdf)).pages) == 1
     db.close()
+
+
+def test_url_stream_download_helpers_and_safety(tmp_path: Path, monkeypatch):
+    """Verify cloud_url rejects SSRF/HTML and yt-dlp error & container suffix handling work reliably."""
+    from services.worker.pipeline import _download_authorized_youtube_video, _download_cloud_video
+
+    # Cloud URL SSRF check
+    path, err = _download_cloud_video("http://127.0.0.1:8000/secret.mp4", tmp_path / "ssrf", max_bytes=1024 * 1024)
+    assert path is None and err is not None and "not permitted" in err.lower()
+
+    # YouTube bot-verification error surfaces clear message instead of generic fallback
+    class FakeBotYDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def download(self, urls):
+            raise RuntimeError("ERROR: Sign in to confirm you're not a bot.")
+
+    import yt_dlp
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeBotYDL)
+    yt_path, yt_err = _download_authorized_youtube_video("https://www.youtube.com/watch?v=aircAruvnKk", tmp_path / "yt_bot")
+    assert yt_path is None and yt_err is not None and "bot verification" in yt_err.lower()
+
+    # Non-mp4 output container (.webm) is still resolved when yt-dlp writes .webm
+    class FakeWebmYDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def download(self, urls):
+            out = Path(self.opts["outtmpl"].replace("%(ext)s", "webm"))
+            out.write_bytes(b"\x1a\x45\xdf\xa3" + b"\x00" * 64)
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeWebmYDL)
+    webm_path, webm_err = _download_authorized_youtube_video("https://www.youtube.com/watch?v=aircAruvnKk", tmp_path / "yt_ok.mp4")
+    assert webm_err is None and webm_path is not None and webm_path.suffix == ".webm" and webm_path.exists()
