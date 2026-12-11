@@ -67,6 +67,15 @@ export function getStoredUser(): any | null {
   }
 }
 
+export const AUTH_EXPIRED_EVENT = "bv-auth-expired";
+
+function notifyAuthExpired(): void {
+  clearAuthSession();
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(AUTH_EXPIRED_EVENT));
+  }
+}
+
 function isNetworkFailureError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
   const msg = err.message.toLowerCase();
@@ -108,7 +117,12 @@ async function refreshAccessToken(): Promise<string | null> {
         buildApiUrl(`/auth/refresh?refresh_token=${encodeURIComponent(rt)}`),
         { method: "POST" }
       );
-      if (!resp.ok) return null;
+      if (!resp.ok) {
+        if (resp.status === 401) {
+          notifyAuthExpired();
+        }
+        return null;
+      }
       const data = await resp.json();
       if (data?.access_token) {
         window.localStorage.setItem("bv_access_token", data.access_token);
@@ -186,6 +200,10 @@ export async function apiFetch<T = any>(path: string, init: RequestInit = {}): P
         throw retryErr;
       }
     }
+    if (resp.status === 401) {
+      notifyAuthExpired();
+      throw new HttpStatusError(401, "Your session has expired. Please sign in again.");
+    }
   }
 
   if (!resp.ok) {
@@ -246,7 +264,7 @@ export async function wakeUpBackend(): Promise<void> {
   throw formatNetworkError(probeUrl);
 }
 
-class HttpStatusError extends Error {
+export class HttpStatusError extends Error {
   status: number;
   constructor(status: number, message: string) {
     super(message);
@@ -346,12 +364,16 @@ async function uploadSingleFileDirect(
       return res.sources?.[0];
     } catch (err) {
       if (err instanceof HttpStatusError) {
-        if (err.status === 401 && attempt === 0) {
-          const fresh = await refreshAccessToken();
-          if (fresh) {
-            token = fresh;
-            continue;
+        if (err.status === 401) {
+          if (attempt === 0) {
+            const fresh = await refreshAccessToken();
+            if (fresh) {
+              token = fresh;
+              continue;
+            }
           }
+          notifyAuthExpired();
+          throw new HttpStatusError(401, "Your session has expired. Please sign in again.");
         }
         if (!TRANSIENT_HTTP_STATUSES.has(err.status) || attempt === 2) {
           throw err;
@@ -447,11 +469,15 @@ async function uploadSingleChunkWithRetry(
         headers.set("Authorization", `Bearer ${token}`);
       }
       const resp = await fetch(url, { method: "POST", body: fd, headers });
-      if (resp.status === 401 && !refreshed) {
-        refreshed = true;
-        if (await refreshAccessToken()) {
-          continue;
+      if (resp.status === 401) {
+        if (!refreshed) {
+          refreshed = true;
+          if (await refreshAccessToken()) {
+            continue;
+          }
         }
+        notifyAuthExpired();
+        throw new HttpStatusError(401, "Your session has expired. Please sign in again.");
       }
       if (resp.ok) {
         onChunkDone();

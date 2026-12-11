@@ -43,10 +43,12 @@ import { BoardVerseLogo } from "@/components/BoardVerseLogo";
 import { useTheme } from "@/components/ThemeProvider";
 import {
   apiFetch,
+  AUTH_EXPIRED_EVENT,
   buildApiUrl,
   clearAuthSession,
   getAuthToken,
   getStoredUser,
+  HttpStatusError,
   uploadLectureFiles,
   UploadProgressState,
 } from "@/lib/api";
@@ -185,15 +187,25 @@ export default function WorkspacePage() {
       setProjects(projRes.items || []);
       setFolders(fldRes.items || []);
       setUsage(usgRes);
-    } catch {
-      // ignore if token expired
+    } catch (err) {
+      if (err instanceof HttpStatusError && err.status === 401) {
+        setUser(null);
+        setErrorMessage(err.message);
+      }
     }
   }, [searchQuery]);
 
   useEffect(() => {
     const cached = getStoredUser();
-    if (cached) setUser(cached);
+    if (cached && getAuthToken()) setUser(cached);
     loadWorkspaceData();
+
+    const onExpired = () => {
+      setUser(null);
+      setErrorMessage("Your session has expired. Please sign in again.");
+    };
+    window.addEventListener(AUTH_EXPIRED_EVENT, onExpired);
+    return () => window.removeEventListener(AUTH_EXPIRED_EVENT, onExpired);
   }, [loadWorkspaceData]);
 
   // Connect real-time SSE stream whenever activeJob is in flight (with polling fallback)
@@ -649,9 +661,19 @@ export default function WorkspacePage() {
         <main className="flex-1 overflow-y-auto p-6">
           <div className="mx-auto max-w-4xl space-y-6">
             {errorMessage && (
-              <div className="flex items-center gap-2 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-xs text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
-                <XCircle className="h-4 w-4 shrink-0" />
-                <span>{errorMessage}</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-xs text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+                <div className="flex items-center gap-2">
+                  <XCircle className="h-4 w-4 shrink-0" />
+                  <span>{errorMessage}</span>
+                </div>
+                {(!user || /sign in|session|authentication/i.test(errorMessage)) && (
+                  <Link
+                    href="/auth"
+                    className="rounded-lg bg-emerald-800 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                  >
+                    Sign in
+                  </Link>
+                )}
               </div>
             )}
             {statusMessage && (
