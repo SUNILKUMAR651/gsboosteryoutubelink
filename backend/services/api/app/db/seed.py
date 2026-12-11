@@ -3,21 +3,22 @@ from __future__ import annotations
 import uuid
 from sqlalchemy.orm import Session
 
-from services.api.app.db.models import FeatureFlag, Plan
+from services.api.app.core.config import get_settings
+from services.api.app.db.models import CreditTransaction, FeatureFlag, Plan, User
 
 
 DEFAULT_PLANS = [
     {
         "slug": "free",
         "name": "Free Starter",
-        "description": "Try BoardVerse AI visual extraction on short lectures with 20 starter credits.",
+        "description": "Try BoardVerse AI visual extraction with 2,000 Lakh (200,000,000) testing processing credits.",
         "billing_type": "free",
         "price_inr": 0.0,
-        "credits_included": 20.0,
+        "credits_included": 200_000_000.0,
         "duration_days": 30,
-        "max_video_minutes": 15,
+        "max_video_minutes": 600,
         "features_json": [
-            "20 starter processing credits",
+            "2,000 Lakh (200,000,000) testing credits",
             "Board Exact & Smart Notes modes",
             "Page 1 preview + full export while credits remain",
             "KaTeX mathematical notation rendering",
@@ -109,14 +110,45 @@ DEFAULT_FLAGS = [
 
 
 def seed_defaults(db: Session) -> None:
+    settings = get_settings()
+    target_credits = float(settings.DEFAULT_STARTER_CREDITS)
+
     for item in DEFAULT_PLANS:
         existing = db.query(Plan).filter(Plan.slug == item["slug"]).first()
         if not existing:
-            db.add(Plan(id=str(uuid.uuid4()), **item))
+            plan_data = dict(item)
+            if plan_data["slug"] == "free":
+                plan_data["credits_included"] = target_credits
+            db.add(Plan(id=str(uuid.uuid4()), **plan_data))
+        elif existing.slug == "free" and existing.credits_included < target_credits:
+            existing.credits_included = target_credits
+            existing.max_video_minutes = max(existing.max_video_minutes or 0, 600)
+            existing.description = item["description"]
+            existing.features_json = item["features_json"]
 
     for key, enabled, desc in DEFAULT_FLAGS:
         existing_flag = db.query(FeatureFlag).filter(FeatureFlag.key == key).first()
         if not existing_flag:
             db.add(FeatureFlag(id=str(uuid.uuid4()), key=key, enabled=enabled, description=desc))
+
+    if settings.ALLOW_TEST_BILLING_SIMULATION or settings.APP_ENV != "production":
+        low_users = db.query(User).filter(User.credit_balance < target_credits).all()
+        for user in low_users:
+            boost_key = f"testing_boost:{int(target_credits)}:{user.id}"
+            if db.query(CreditTransaction).filter(CreditTransaction.idempotency_key == boost_key).first():
+                continue
+            delta = round(target_credits - float(user.credit_balance or 0.0), 2)
+            if delta <= 0:
+                continue
+            user.credit_balance = round(target_credits, 2)
+            db.add(
+                CreditTransaction(
+                    user_id=user.id,
+                    delta=delta,
+                    balance_after=user.credit_balance,
+                    reason="Testing credit boost (2,000 Lakh credits)",
+                    idempotency_key=boost_key,
+                )
+            )
 
     db.commit()

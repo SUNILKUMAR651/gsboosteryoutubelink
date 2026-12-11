@@ -383,3 +383,48 @@ def test_cached_export_reuse_and_version_invalidation(tmp_path: Path, monkeypatc
 
     db.close()
     get_settings.cache_clear()
+
+
+def test_testing_credits_starter_seed_and_grant(tmp_path: Path):
+    """Verify starter credits, seed boost for existing low-balance users, and self-serve test-credit grant."""
+    from starlette.requests import Request
+    from services.api.app.core.config import get_settings
+    from services.api.app.routers.auth import _create_user_with_starter_credits, grant_my_test_credits
+    from services.api.app.schemas import GrantTestCreditsRequest
+
+    get_settings.cache_clear()
+    db = _make_test_db(tmp_path)
+    new_user = _create_user_with_starter_credits(
+        db,
+        email="starter2000lakh@example.com",
+        password_hash=hash_password("StrongPass123"),
+        full_name="Starter Tester",
+    )
+    assert new_user.credit_balance == pytest.approx(200_000_000.0)
+
+    legacy_user = User(email="legacy20@example.com", password_hash=hash_password("StrongPass123"), role="free_user", credit_balance=20.0)
+    db.add(legacy_user)
+    db.commit()
+
+    # Startup seed should boost any existing low-balance test user to DEFAULT_STARTER_CREDITS (2,000 lakh)
+    seed_defaults(db)
+    db.refresh(legacy_user)
+    assert legacy_user.credit_balance == pytest.approx(200_000_000.0)
+
+    # Idempotent on repeat seed
+    seed_defaults(db)
+    db.refresh(legacy_user)
+    assert legacy_user.credit_balance == pytest.approx(200_000_000.0)
+
+    fake_req = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 12345)})
+    granted = grant_my_test_credits(
+        request=fake_req,
+        payload=GrantTestCreditsRequest(),
+        current_user=legacy_user,
+        db=db,
+    )
+    assert granted["granted"] == pytest.approx(200_000_000.0)
+    assert granted["credit_balance"] == pytest.approx(400_000_000.0)
+
+    db.close()
+    get_settings.cache_clear()

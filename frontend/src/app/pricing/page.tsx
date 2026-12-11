@@ -4,7 +4,7 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, CheckCircle2, CreditCard, ShieldCheck } from "lucide-react";
 import { BoardVerseLogo } from "@/components/BoardVerseLogo";
-import { apiFetch, getAuthToken } from "@/lib/api";
+import { apiFetch, getAuthToken, setStoredUser } from "@/lib/api";
 
 interface PlanItem {
   id: string;
@@ -25,12 +25,37 @@ export default function PricingPage() {
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busySlug, setBusySlug] = useState<string | null>(null);
+  const [claimingTestCredits, setClaimingTestCredits] = useState(false);
 
   useEffect(() => {
     apiFetch<{ items: PlanItem[] }>("/plans")
       .then((res) => setPlans(res.items || []))
       .catch((e) => setErrorMsg(e.message));
   }, []);
+
+  const handleClaimTestCredits = async () => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    if (!getAuthToken()) {
+      setErrorMsg("Please sign in first to add testing credits to your account.");
+      return;
+    }
+    setClaimingTestCredits(true);
+    try {
+      const res = await apiFetch<{ granted: number; credit_balance: number; user: any }>("/users/me/test-credits", {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      if (res.user) setStoredUser(res.user);
+      setStatusMsg(
+        `Added ${Number(res.granted || 0).toLocaleString("en-IN")} testing credits! Current balance: ${Number(res.credit_balance || 0).toLocaleString("en-IN")} credits.`
+      );
+    } catch (err: any) {
+      setErrorMsg(err.message);
+    } finally {
+      setClaimingTestCredits(false);
+    }
+  };
 
   const handleCheckout = async (plan: PlanItem) => {
     setErrorMsg(null);
@@ -81,11 +106,21 @@ export default function PricingPage() {
       </header>
 
       <main className="mx-auto max-w-6xl px-4 py-12">
-        <div className="max-w-2xl">
-          <h1 className="text-3xl font-bold tracking-tight">Plans & Processing Credits</h1>
-          <p className="mt-2 text-sm text-[var(--bv-muted)]">
-            Honest, duration-based credit billing with per-lecture cost guardrails and Razorpay server-side order verification.
-          </p>
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="max-w-2xl">
+            <h1 className="text-3xl font-bold tracking-tight">Plans & Processing Credits</h1>
+            <p className="mt-2 text-sm text-[var(--bv-muted)]">
+              Honest, duration-based credit billing with per-lecture cost guardrails and Razorpay server-side order verification.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleClaimTestCredits}
+            disabled={claimingTestCredits}
+            className="rounded-xl border border-emerald-600 bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-600 disabled:opacity-60"
+          >
+            {claimingTestCredits ? "Adding Credits..." : "Claim +2,000 Lakh Free Test Credits"}
+          </button>
         </div>
 
         {statusMsg && (
@@ -128,7 +163,7 @@ export default function PricingPage() {
                   )}
                 </div>
                 <div className="mt-1 text-xs font-medium text-emerald-700 dark:text-emerald-400">
-                  {p.credits_included} processing credits · Up to {p.max_video_minutes} min/lecture
+                  {Number(p.credits_included || 0).toLocaleString("en-IN")} processing credits · Up to {p.max_video_minutes} min/lecture
                 </div>
                 <ul className="mt-5 space-y-2.5 text-sm">
                   {p.features.map((feat, i) => (

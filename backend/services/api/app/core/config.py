@@ -77,6 +77,7 @@ class Settings(BaseSettings):
     OCR_PRIMARY_PROVIDER: str = "auto"
     TESSERACT_CMD: str = ""
     DEFAULT_MAX_LECTURE_COST_INR: float = 25.0
+    DEFAULT_STARTER_CREDITS: float = 200_000_000.0  # 2,000 lakh credits for extended testing
 
     FFMPEG_BIN: str = "ffmpeg"
     FFPROBE_BIN: str = "ffprobe"

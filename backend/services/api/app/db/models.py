@@ -48,7 +48,7 @@ class User(Base, TimestampMixin):
     google_sub: Mapped[Optional[str]] = mapped_column(String(128), unique=True, nullable=True)
     email_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    credit_balance: Mapped[float] = mapped_column(Float, default=20.0, nullable=False)
+    credit_balance: Mapped[float] = mapped_column(Float, default=200_000_000.0, nullable=False)
     last_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     profile: Mapped[Optional["UserProfile"]] = relationship(back_populates="user", uselist=False, cascade="all, delete-orphan")

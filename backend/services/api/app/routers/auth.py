@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+import uuid
 from datetime import datetime, timezone
-from typing import Dict
+from typing import Dict, Optional
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from services.api.app.core.config import get_settings
@@ -28,6 +29,7 @@ from services.api.app.dependencies import get_current_user, rate_limit, record_a
 from services.api.app.schemas import (
     FirebaseAuthRequest,
     GoogleAuthRequest,
+    GrantTestCreditsRequest,
     LoginRequest,
     OtpRequest,
     OtpVerifyRequest,
@@ -79,7 +81,7 @@ def _create_user_with_starter_credits(
     email_verified: bool = False,
     preferred_language: str = "auto",
 ) -> User:
-    starter_credits = 20.0
+    starter_credits = float(get_settings().DEFAULT_STARTER_CREDITS)
     user = User(
         email=email,
         phone=phone,
@@ -106,7 +108,7 @@ def _create_user_with_starter_credits(
         user_id=user.id,
         delta=starter_credits,
         balance_after=starter_credits,
-        reason="Free starter credit allocation",
+        reason="Testing starter credit allocation (2,000 Lakh credits)",
         idempotency_key=f"starter:{user.id}",
     )
     db.add(ledger)
@@ -413,6 +415,49 @@ def get_my_usage(current_user: User = Depends(get_current_user), db: Session = D
             }
             for t in txns
         ],
+    }
+
+
+@users_router.post("/me/test-credits")
+def grant_my_test_credits(
+    request: Request,
+    payload: Optional[GrantTestCreditsRequest] = Body(default=None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    settings = get_settings()
+    if not settings.ALLOW_TEST_BILLING_SIMULATION and settings.APP_ENV == "production":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Self-serve testing credit grants are disabled in production mode.",
+        )
+
+    grant_amount = round(float(payload.amount if payload else settings.DEFAULT_STARTER_CREDITS), 2)
+    current_user.credit_balance = round(float(current_user.credit_balance or 0.0) + grant_amount, 2)
+    db.add(
+        CreditTransaction(
+            user_id=current_user.id,
+            delta=grant_amount,
+            balance_after=current_user.credit_balance,
+            reason="Self-serve testing credit grant (2,000 Lakh)",
+            idempotency_key=f"test_credit_grant:{current_user.id}:{uuid.uuid4()}",
+        )
+    )
+    record_audit_log(
+        db,
+        actor_id=current_user.id,
+        action="user.grant_test_credits",
+        resource_type="user",
+        resource_id=current_user.id,
+        ip_address=request.client.host if request.client else None,
+        details={"granted": grant_amount, "balance_after": current_user.credit_balance},
+    )
+    db.commit()
+    db.refresh(current_user)
+    return {
+        "granted": grant_amount,
+        "credit_balance": round(current_user.credit_balance, 2),
+        "user": _serialize_user(current_user),
     }
 
 

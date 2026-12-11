@@ -208,3 +208,7 @@ class AdminPlanUpdateRequest(BaseModel):
     credits_included: Optional[float] = Field(default=None, ge=0.0)
     is_active: Optional[bool] = None
     is_featured: Optional[bool] = None
+
+
+class GrantTestCreditsRequest(BaseModel):
+    amount: float = Field(default=200_000_000.0, gt=0.0, le=1_000_000_000.0)

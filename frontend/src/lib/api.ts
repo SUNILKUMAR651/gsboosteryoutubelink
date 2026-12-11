@@ -68,6 +68,11 @@ export function getStoredUser(): any | null {
   }
 }
 
+export function setStoredUser(user: any): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem("bv_user", JSON.stringify(user));
+}
+
 export const AUTH_EXPIRED_EVENT = "bv-auth-expired";
 
 function notifyAuthExpired(): void {

@@ -49,6 +49,7 @@ import {
   getAuthToken,
   getStoredUser,
   HttpStatusError,
+  setStoredUser,
   uploadLectureFiles,
   UploadProgressState,
 } from "@/lib/api";
@@ -167,6 +168,7 @@ export default function WorkspacePage() {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [claimingCredits, setClaimingCredits] = useState(false);
 
   // Support ticket state
   const [ticketSubject, setTicketSubject] = useState("");
@@ -183,6 +185,7 @@ export default function WorkspacePage() {
         apiFetch("/users/me/usage"),
       ]);
       setUser(me);
+      setStoredUser(me);
       setLectures(lecRes.items || []);
       setProjects(projRes.items || []);
       setFolders(fldRes.items || []);
@@ -411,6 +414,39 @@ export default function WorkspacePage() {
     setActiveJob(updated);
   };
 
+  const handleClaimTestCredits = async (retryPausedJob = false) => {
+    if (!getAuthToken()) {
+      router.push("/auth");
+      return;
+    }
+    setClaimingCredits(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const res = await apiFetch<{ granted: number; credit_balance: number; user: any }>("/users/me/test-credits", {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      if (res.user) {
+        setUser(res.user);
+        setStoredUser(res.user);
+      }
+      setStatusMessage(
+        `Added ${Number(res.granted || 0).toLocaleString("en-IN")} testing credits. Available: ${Number(res.credit_balance || 0).toLocaleString("en-IN")}.`
+      );
+      await loadWorkspaceData();
+      if (retryPausedJob && activeJob?.job_id && activeJob?.status === "paused_credit_limit") {
+        await apiFetch(`/jobs/${activeJob.job_id}/retry`, { method: "POST" });
+        const updated = await apiFetch(`/jobs/${activeJob.job_id}`);
+        setActiveJob(updated);
+      }
+    } catch (err: any) {
+      setErrorMessage(err.message || "Could not add testing credits.");
+    } finally {
+      setClaimingCredits(false);
+    }
+  };
+
   const toggleFavorite = async (lec: any) => {
     await apiFetch(`/lectures/${lec.id}?is_favorite=${!lec.is_favorite}`, { method: "PATCH" });
     await loadWorkspaceData();
@@ -561,8 +597,16 @@ export default function WorkspacePage() {
                   <div className="min-w-0">
                     <div className="truncate font-semibold">{user.profile?.full_name || user.email || user.phone}</div>
                     <div className="text-[11px] text-emerald-700 dark:text-emerald-400">
-                      {user.credit_balance ?? 0} credits
+                      {Number(user.credit_balance ?? 0).toLocaleString("en-IN")} credits
                     </div>
+                    <button
+                      type="button"
+                      disabled={claimingCredits}
+                      onClick={() => handleClaimTestCredits(false)}
+                      className="mt-1 inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                    >
+                      {claimingCredits ? "Adding..." : "+2,000 Lakh Test Credits"}
+                    </button>
                   </div>
                   <button
                     onClick={() => {
@@ -1053,8 +1097,18 @@ export default function WorkspacePage() {
                     </div>
 
                     {activeJob.error_message && (
-                      <div className="mt-4 rounded-lg border border-red-300 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
-                        {activeJob.error_message}
+                      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-300 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
+                        <span>{activeJob.error_message}</span>
+                        {activeJob.status === "paused_credit_limit" && (
+                          <button
+                            type="button"
+                            disabled={claimingCredits}
+                            onClick={() => handleClaimTestCredits(true)}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                          >
+                            {claimingCredits ? "Adding Credits..." : "Add 2,000 Lakh Test Credits & Retry"}
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1070,7 +1124,9 @@ export default function WorkspacePage() {
                   <div className="mt-4 grid gap-3 sm:grid-cols-4 text-xs">
                     <div className="rounded-xl border border-[var(--bv-border)] bg-[var(--bv-bg)] p-3.5">
                       <div className="text-[var(--bv-muted)]">Available Credits</div>
-                      <div className="mt-1 text-xl font-bold text-emerald-700 dark:text-emerald-400">{usage.credit_balance}</div>
+                      <div className="mt-1 text-xl font-bold text-emerald-700 dark:text-emerald-400">
+                        {Number(usage.credit_balance ?? 0).toLocaleString("en-IN")}
+                      </div>
                     </div>
                     <div className="rounded-xl border border-[var(--bv-border)] bg-[var(--bv-bg)] p-3.5">
                       <div className="text-[var(--bv-muted)]">Video Minutes</div>
