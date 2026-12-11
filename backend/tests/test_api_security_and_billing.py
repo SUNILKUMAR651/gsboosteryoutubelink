@@ -257,3 +257,69 @@ def test_url_stream_download_helpers_and_safety(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeWebmYDL)
     webm_path, webm_err = _download_authorized_youtube_video("https://www.youtube.com/watch?v=aircAruvnKk", tmp_path / "yt_ok.mp4")
     assert webm_err is None and webm_path is not None and webm_path.suffix == ".webm" and webm_path.exists()
+
+
+def test_chunked_video_upload_and_cors_config(tmp_path: Path, monkeypatch):
+    """Verify chunked upload staging/assembly/ingestion and outermost CORS middleware + 500 handler."""
+    from fastapi.middleware.cors import CORSMiddleware
+    from services.api.app.core.config import get_settings
+    from services.api.app.main import create_app
+    from services.api.app.routers.lectures import (
+        _assemble_chunked_parts_sync,
+        _persist_ingested_source,
+        _staging_dir_for_upload,
+        init_chunked_upload,
+    )
+    from services.api.app.schemas import ChunkedUploadInitRequest
+    from tests.fixtures.synthetic_lectures import render_board_frame, write_frames_to_mp4
+
+    monkeypatch.setenv("LOCAL_STORAGE_DIR", str(tmp_path / "storage"))
+    get_settings.cache_clear()
+
+    db = _make_test_db(tmp_path)
+    user = User(email="chunker@example.com", password_hash=hash_password("StrongPass123"), role="free_user")
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+
+    app = create_app()
+    assert app.user_middleware[0].cls is CORSMiddleware
+    assert Exception in app.exception_handlers
+
+    frame = render_board_frame([(80, 100, "x = 5")])
+    mp4_path = write_frames_to_mp4([(frame, 3)], tmp_path / "chunk_source.mp4", fps=4.0)
+    raw_bytes = mp4_path.read_bytes()
+    split_at = len(raw_bytes) // 2
+
+    init_res = init_chunked_upload(
+        ChunkedUploadInitRequest(
+            filename="lecture_chunked.mp4",
+            file_size_bytes=len(raw_bytes),
+            total_chunks=2,
+            content_type="video/mp4",
+            permission_confirmed=True,
+        ),
+        current_user=user,
+    )
+    upload_id = init_res["upload_id"]
+    stage_dir = _staging_dir_for_upload(user.id, upload_id)
+    (stage_dir / "part_000000.bin").write_bytes(raw_bytes[:split_at])
+    (stage_dir / "part_000001.bin").write_bytes(raw_bytes[split_at:])
+
+    dest_path = tmp_path / "assembled.mp4"
+    sha256_hex = _assemble_chunked_parts_sync(stage_dir, dest_path, 2, 50 * 1024 * 1024)
+    src_dict = _persist_ingested_source(
+        db=db,
+        current_user=user,
+        source_id="src-chunk-test-1",
+        dest_path=dest_path,
+        orig_name="lecture_chunked.mp4",
+        mime_type="video/mp4",
+        sha256_hex=sha256_hex,
+    )
+    assert src_dict["file_size_bytes"] == len(raw_bytes)
+    assert src_dict["duration_seconds"] > 0
+    assert src_dict["original_filename"] == "lecture_chunked.mp4"
+
+    db.close()
+    get_settings.cache_clear()

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import shutil
 import uuid
 from datetime import datetime, timezone
@@ -7,6 +9,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from services.api.app.core.config import get_settings
@@ -14,6 +17,7 @@ from services.api.app.db.models import Document, Lecture, LectureSource, Process
 from services.api.app.db.session import get_db
 from services.api.app.dependencies import get_current_user, rate_limit, record_audit_log
 from services.api.app.schemas import (
+    ChunkedUploadInitRequest,
     CreateLectureRequest,
     ProcessLectureRequest,
     ValidateLectureRequest,
@@ -25,6 +29,8 @@ from services.worker.pipeline import dispatch_lecture_job
 
 router = APIRouter(tags=["Lectures & Uploads"])
 
+CHUNKED_UPLOAD_CHUNK_BYTES = 1024 * 1024 * 2  # 2 MB recommended client chunk size
+
 
 def _estimate_credits_and_cost(duration_seconds: float, quality_profile: str = "balanced") -> tuple[float, float]:
     mins = max(1.0, duration_seconds / 60.0) if duration_seconds > 0 else 5.0
@@ -32,6 +38,134 @@ def _estimate_credits_and_cost(duration_seconds: float, quality_profile: str = "
     credits = round(mins * multiplier, 2)
     est_inr = round(credits * 0.45, 2)
     return credits, est_inr
+
+
+def _validate_upload_request(filename: Optional[str], permission_confirmed: bool) -> tuple[str, str]:
+    if not permission_confirmed:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You must confirm permission to process the uploaded lecture media.",
+        )
+    orig_name = Path(filename or "lecture.mp4").name
+    ext = Path(orig_name).suffix.lower()
+    if ext not in ALLOWED_VIDEO_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported file extension '{ext}'. Allowed formats: MP4, MKV, WebM, MOV.",
+        )
+    return orig_name, ext
+
+
+def _staging_dir_for_upload(user_id: str, upload_id: str) -> Path:
+    try:
+        normalized = str(uuid.UUID(upload_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid upload session ID.") from exc
+    settings = get_settings()
+    return settings.storage_root / "uploads" / user_id / "staging" / normalized
+
+
+def _persist_ingested_source(
+    *,
+    db: Session,
+    current_user: User,
+    source_id: str,
+    dest_path: Path,
+    orig_name: str,
+    mime_type: Optional[str],
+    sha256_hex: str,
+) -> dict:
+    try:
+        manifest = ingest_video_file(dest_path, precomputed_sha256=sha256_hex)
+    except HTTPException:
+        dest_path.unlink(missing_ok=True)
+        raise
+    except Exception as exc:
+        dest_path.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid lecture video '{orig_name}': {exc}",
+        ) from exc
+
+    src = LectureSource(
+        id=source_id,
+        owner_id=current_user.id,
+        source_type="local_upload",
+        storage_path=str(dest_path),
+        original_filename=orig_name,
+        mime_type=mime_type or "video/mp4",
+        file_size_bytes=manifest.file_size_bytes,
+        source_sha256=manifest.source_sha256,
+        title=Path(orig_name).stem.replace("_", " ").replace("-", " ").title(),
+        duration_seconds=manifest.duration_seconds,
+        width=manifest.width,
+        height=manifest.height,
+        fps=manifest.fps,
+        metadata_json=manifest.metadata,
+        permission_confirmed=True,
+    )
+    db.add(src)
+    db.commit()
+    db.refresh(src)
+
+    credits, cost_inr = _estimate_credits_and_cost(src.duration_seconds)
+    return {
+        "source_id": src.id,
+        "title": src.title,
+        "original_filename": src.original_filename,
+        "duration_seconds": src.duration_seconds,
+        "width": src.width,
+        "height": src.height,
+        "fps": src.fps,
+        "file_size_bytes": src.file_size_bytes,
+        "estimated_credits": credits,
+        "estimated_cost_inr": cost_inr,
+    }
+
+
+def _assemble_chunked_parts_sync(stage_dir: Path, dest_path: Path, total_chunks: int, max_bytes: int) -> str:
+    digest = hashlib.sha256()
+    total_written = 0
+    with dest_path.open("wb") as out_fh:
+        for idx in range(total_chunks):
+            part_path = stage_dir / f"part_{idx:06d}.bin"
+            with part_path.open("rb") as in_fh:
+                while True:
+                    buf = in_fh.read(1024 * 1024)
+                    if not buf:
+                        break
+                    total_written += len(buf)
+                    if total_written > max_bytes:
+                        raise HTTPException(
+                            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                            detail=f"Upload exceeds maximum limit of {max_bytes // (1024 * 1024)} MB.",
+                        )
+                    digest.update(buf)
+                    out_fh.write(buf)
+            part_path.unlink(missing_ok=True)
+    return digest.hexdigest()
+
+
+async def _finalize_uploaded_video(
+    *,
+    db: Session,
+    current_user: User,
+    source_id: str,
+    dest_path: Path,
+    orig_name: str,
+    mime_type: Optional[str],
+    sha256_hex: str,
+) -> dict:
+    return await run_in_threadpool(
+        _persist_ingested_source,
+        db=db,
+        current_user=current_user,
+        source_id=source_id,
+        dest_path=dest_path,
+        orig_name=orig_name,
+        mime_type=mime_type,
+        sha256_hex=sha256_hex,
+    )
 
 
 @router.post("/lectures/validate", response_model=ValidateLectureResponse, dependencies=[Depends(rate_limit(30, 60))])
@@ -61,6 +195,164 @@ def validate_lecture(payload: ValidateLectureRequest):
     )
 
 
+@router.post("/uploads/chunked/init", status_code=status.HTTP_201_CREATED, dependencies=[Depends(rate_limit(30, 60))])
+def init_chunked_upload(
+    payload: ChunkedUploadInitRequest,
+    current_user: User = Depends(get_current_user),
+):
+    orig_name, ext = _validate_upload_request(payload.filename, payload.permission_confirmed)
+    settings = get_settings()
+    max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
+    if payload.file_size_bytes > max_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"Upload exceeds maximum limit of {settings.MAX_UPLOAD_SIZE_MB} MB.",
+        )
+
+    upload_id = str(uuid.uuid4())
+    stage_dir = _staging_dir_for_upload(current_user.id, upload_id)
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    meta = {
+        "upload_id": upload_id,
+        "owner_id": current_user.id,
+        "original_filename": orig_name,
+        "ext": ext,
+        "mime_type": payload.content_type or "video/mp4",
+        "file_size_bytes": payload.file_size_bytes,
+        "total_chunks": payload.total_chunks,
+    }
+    (stage_dir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    return {
+        "upload_id": upload_id,
+        "chunk_size_bytes": CHUNKED_UPLOAD_CHUNK_BYTES,
+        "total_chunks": payload.total_chunks,
+    }
+
+
+@router.post("/uploads/chunked/{upload_id}/chunk", dependencies=[Depends(rate_limit(300, 60))])
+async def upload_video_chunk(
+    upload_id: str,
+    chunk_index: int = Form(...),
+    chunk: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+):
+    stage_dir = _staging_dir_for_upload(current_user.id, upload_id)
+    meta_path = stage_dir / "meta.json"
+    if not meta_path.exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Upload session not found or expired.")
+
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if meta.get("owner_id") != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Unauthorized upload session.")
+
+    total_chunks = int(meta["total_chunks"])
+    if chunk_index < 0 or chunk_index >= total_chunks:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Chunk index out of range.")
+
+    settings = get_settings()
+    max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
+    part_tmp = stage_dir / f"part_{chunk_index:06d}.bin.tmp"
+    part_final = stage_dir / f"part_{chunk_index:06d}.bin"
+
+    size = 0
+    try:
+        with part_tmp.open("wb") as out_fh:
+            while True:
+                buf = await chunk.read(1024 * 1024)
+                if not buf:
+                    break
+                size += len(buf)
+                if size > max_bytes:
+                    out_fh.close()
+                    part_tmp.unlink(missing_ok=True)
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail=f"Upload exceeds maximum limit of {settings.MAX_UPLOAD_SIZE_MB} MB.",
+                    )
+                out_fh.write(buf)
+        part_tmp.replace(part_final)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        part_tmp.unlink(missing_ok=True)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Failed to store upload chunk: {exc}") from exc
+
+    return {"upload_id": upload_id, "chunk_index": chunk_index, "received_bytes": size}
+
+
+@router.post("/uploads/chunked/{upload_id}/complete", status_code=status.HTTP_201_CREATED)
+async def complete_chunked_upload(
+    upload_id: str,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    stage_dir = _staging_dir_for_upload(current_user.id, upload_id)
+    meta_path = stage_dir / "meta.json"
+    if not meta_path.exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Upload session not found or expired.")
+
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if meta.get("owner_id") != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Unauthorized upload session.")
+
+    total_chunks = int(meta["total_chunks"])
+    missing = [idx for idx in range(total_chunks) if not (stage_dir / f"part_{idx:06d}.bin").exists()]
+    if missing:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Missing uploaded video chunks: {missing[:5]}",
+        )
+
+    settings = get_settings()
+    max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
+    upload_dir = settings.storage_root / "uploads" / current_user.id
+    upload_dir.mkdir(parents=True, exist_ok=True)
+
+    source_id = str(uuid.uuid4())
+    dest_path = upload_dir / f"{source_id}{meta['ext']}"
+
+    try:
+        sha256_hex = await run_in_threadpool(
+            _assemble_chunked_parts_sync,
+            stage_dir,
+            dest_path,
+            total_chunks,
+            max_bytes,
+        )
+    except HTTPException:
+        dest_path.unlink(missing_ok=True)
+        shutil.rmtree(stage_dir, ignore_errors=True)
+        raise
+    except Exception as exc:
+        dest_path.unlink(missing_ok=True)
+        shutil.rmtree(stage_dir, ignore_errors=True)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Failed to assemble uploaded video: {exc}") from exc
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+
+    source_dict = await _finalize_uploaded_video(
+        db=db,
+        current_user=current_user,
+        source_id=source_id,
+        dest_path=dest_path,
+        orig_name=meta["original_filename"],
+        mime_type=meta.get("mime_type"),
+        sha256_hex=sha256_hex,
+    )
+
+    record_audit_log(
+        db,
+        actor_id=current_user.id,
+        action="lecture.upload",
+        resource_type="lecture_source",
+        resource_id=source_dict["source_id"],
+        ip_address=request.client.host if request.client else None,
+        details={"count": 1, "chunked": True, "chunks": total_chunks},
+    )
+    return {"sources": [source_dict]}
+
+
 @router.post("/uploads", status_code=status.HTTP_201_CREATED, dependencies=[Depends(rate_limit(20, 60))])
 async def upload_lecture_videos(
     request: Request,
@@ -82,18 +374,13 @@ async def upload_lecture_videos(
 
     uploaded_sources = []
     for file in files:
-        orig_name = Path(file.filename or "lecture.mp4").name
-        ext = Path(orig_name).suffix.lower()
-        if ext not in ALLOWED_VIDEO_EXTENSIONS:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Unsupported file extension '{ext}'. Allowed formats: MP4, MKV, WebM, MOV.",
-            )
+        orig_name, ext = _validate_upload_request(file.filename, permission_confirmed)
 
         source_id = str(uuid.uuid4())
         dest_path = upload_dir / f"{source_id}{ext}"
 
         size = 0
+        digest = hashlib.sha256()
         try:
             with dest_path.open("wb") as out_fh:
                 while True:
@@ -108,49 +395,25 @@ async def upload_lecture_videos(
                             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
                             detail=f"Upload exceeds maximum limit of {settings.MAX_UPLOAD_SIZE_MB} MB.",
                         )
+                    digest.update(chunk)
                     out_fh.write(chunk)
-
-            manifest = ingest_video_file(dest_path)
         except HTTPException:
             raise
         except Exception as exc:
             dest_path.unlink(missing_ok=True)
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid lecture video '{orig_name}': {exc}") from exc
 
-        src = LectureSource(
-            id=source_id,
-            owner_id=current_user.id,
-            source_type="local_upload",
-            storage_path=str(dest_path),
-            original_filename=orig_name,
-            mime_type=file.content_type or "video/mp4",
-            file_size_bytes=manifest.file_size_bytes,
-            source_sha256=manifest.source_sha256,
-            title=Path(orig_name).stem.replace("_", " ").replace("-", " ").title(),
-            duration_seconds=manifest.duration_seconds,
-            width=manifest.width,
-            height=manifest.height,
-            fps=manifest.fps,
-            metadata_json=manifest.metadata,
-            permission_confirmed=True,
+        uploaded_sources.append(
+            await _finalize_uploaded_video(
+                db=db,
+                current_user=current_user,
+                source_id=source_id,
+                dest_path=dest_path,
+                orig_name=orig_name,
+                mime_type=file.content_type,
+                sha256_hex=digest.hexdigest(),
+            )
         )
-        db.add(src)
-        db.commit()
-        db.refresh(src)
-
-        credits, cost_inr = _estimate_credits_and_cost(src.duration_seconds)
-        uploaded_sources.append({
-            "source_id": src.id,
-            "title": src.title,
-            "original_filename": src.original_filename,
-            "duration_seconds": src.duration_seconds,
-            "width": src.width,
-            "height": src.height,
-            "fps": src.fps,
-            "file_size_bytes": src.file_size_bytes,
-            "estimated_credits": credits,
-            "estimated_cost_inr": cost_inr,
-        })
 
     record_audit_log(
         db,

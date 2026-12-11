@@ -1,7 +1,17 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  outputFileTracingRoot: __dirname,
   images: {
     unoptimized: true,
+  },
+  experimental: {
+    proxyTimeout: 600000,
+    middlewareClientMaxBodySize: "512mb",
   },
   async rewrites() {
     const defaultTarget = process.env.VERCEL

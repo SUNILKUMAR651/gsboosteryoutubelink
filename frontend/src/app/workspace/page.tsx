@@ -41,7 +41,15 @@ import {
 } from "lucide-react";
 import { BoardVerseLogo } from "@/components/BoardVerseLogo";
 import { useTheme } from "@/components/ThemeProvider";
-import { apiFetch, buildApiUrl, clearAuthSession, getAuthToken, getStoredUser } from "@/lib/api";
+import {
+  apiFetch,
+  buildApiUrl,
+  clearAuthSession,
+  getAuthToken,
+  getStoredUser,
+  uploadLectureFiles,
+  UploadProgressState,
+} from "@/lib/api";
 
 const EXTRACTION_MODES = [
   {
@@ -139,6 +147,7 @@ export default function WorkspacePage() {
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [uploadedSources, setUploadedSources] = useState<any[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<UploadProgressState | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [title, setTitle] = useState("");
@@ -283,23 +292,35 @@ export default function WorkspacePage() {
     }
     const arr = Array.from(files);
     if (arr.length === 0) return;
+    if (!permissionConfirmed) {
+      setErrorMessage("Please confirm that you have permission to process this lecture content.");
+      return;
+    }
+    const invalidFile = arr.find((f) => !/\.(mp4|mkv|webm|mov)$/i.test(f.name) || f.size <= 0);
+    if (invalidFile) {
+      setErrorMessage(`Unsupported or empty file '${invalidFile.name}'. Allowed formats: MP4, MKV, WebM, MOV.`);
+      return;
+    }
+
     setSelectedFiles(arr);
     setErrorMessage(null);
+    setStatusMessage(null);
     setUploading(true);
+    setUploadProgress(null);
     try {
-      const fd = new FormData();
-      arr.forEach((f) => fd.append("files", f));
-      fd.append("permission_confirmed", String(permissionConfirmed));
-      const res = await apiFetch("/uploads", { method: "POST", body: fd });
+      const res = await uploadLectureFiles(arr, permissionConfirmed, (progress) => {
+        setUploadProgress(progress);
+      });
       setUploadedSources(res.sources || []);
       if (res.sources?.[0] && !title) {
         setTitle(res.sources[0].title);
       }
       setStatusMessage(`Uploaded ${res.sources?.length || 0} authorized lecture file(s).`);
     } catch (err: any) {
-      setErrorMessage(err.message);
+      setErrorMessage(err.message || "Failed to upload lecture video.");
     } finally {
       setUploading(false);
+      setUploadProgress(null);
     }
   };
 
@@ -690,12 +711,27 @@ export default function WorkspacePage() {
                           multiple
                           accept=".mp4,.mkv,.webm,.mov,video/*"
                           className="hidden"
-                          onChange={(e) => e.target.files && handleUploadFiles(e.target.files)}
+                          onChange={(e) => {
+                            if (e.target.files) handleUploadFiles(e.target.files);
+                            e.target.value = "";
+                          }}
                         />
                         <Upload className="mx-auto h-7 w-7 text-emerald-600" />
                         <div className="mt-2 text-sm font-semibold">
-                          {uploading ? "Inspecting & Uploading via FFprobe..." : "Drop MP4, MKV, WebM, or MOV lecture videos here"}
+                          {uploading
+                            ? uploadProgress?.message || "Inspecting & Uploading via FFprobe..."
+                            : "Drop MP4, MKV, WebM, or MOV lecture videos here"}
                         </div>
+                        {uploading && uploadProgress && (
+                          <div className="mx-auto mt-3 max-w-md">
+                            <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--bv-surface-muted)]">
+                              <div
+                                className="h-full rounded-full bg-emerald-600 transition-all duration-200"
+                                style={{ width: `${uploadProgress.percent}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
                         <p className="mt-1 text-xs text-[var(--bv-muted)]">
                           Supports classroom recordings, smart boards, tablet handwriting, and multi-hour chunked uploads.
                         </p>

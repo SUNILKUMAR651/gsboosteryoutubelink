@@ -114,6 +114,14 @@ class CreateLectureRequest(BaseModel):
     board_roi_override: Optional[Dict[str, float]] = None
 
 
+class ChunkedUploadInitRequest(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    file_size_bytes: int = Field(gt=0)
+    total_chunks: int = Field(ge=1, le=5000)
+    content_type: Optional[str] = "video/mp4"
+    permission_confirmed: bool = False
+
+
 class ProcessLectureRequest(BaseModel):
     extraction_mode: Optional[ExtractionModeType] = None
     language: Optional[str] = None

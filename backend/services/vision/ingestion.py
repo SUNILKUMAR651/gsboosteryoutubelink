@@ -89,13 +89,17 @@ def probe_video_ffprobe(file_path: Path) -> Dict[str, object]:
     return json.loads(proc.stdout)
 
 
-def ingest_video_file(file_path: Path, chunk_duration_sec: Optional[int] = None) -> VideoIngestionManifest:
+def ingest_video_file(
+    file_path: Path,
+    chunk_duration_sec: Optional[int] = None,
+    precomputed_sha256: Optional[str] = None,
+) -> VideoIngestionManifest:
     settings = get_settings()
     if not file_path.exists():
         raise FileNotFoundError(f"Video file not found: {file_path}")
 
     validate_video_magic_bytes(file_path)
-    source_sha256 = compute_sha256_streaming(file_path)
+    source_sha256 = precomputed_sha256 or compute_sha256_streaming(file_path)
     file_size = file_path.stat().st_size
 
     probe = probe_video_ffprobe(file_path)

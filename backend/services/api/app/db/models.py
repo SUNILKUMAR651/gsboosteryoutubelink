@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     DateTime,
     Float,
@@ -105,7 +106,7 @@ class LectureSource(Base, TimestampMixin):
     storage_path: Mapped[Optional[str]] = mapped_column(String(1024), nullable=True)
     original_filename: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     mime_type: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
-    file_size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    file_size_bytes: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     source_sha256: Mapped[Optional[str]] = mapped_column(String(64), index=True, nullable=True)
     title: Mapped[str] = mapped_column(String(255), default="Untitled Lecture", nullable=False)
     channel_name: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
@@ -354,7 +355,7 @@ class PdfExport(Base, TimestampMixin):
     file_path: Mapped[str] = mapped_column(String(1024), nullable=False)
     preview_file_path: Mapped[Optional[str]] = mapped_column(String(1024), nullable=True)
     page_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
-    file_size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    file_size_bytes: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     renderer_used: Mapped[str] = mapped_column(String(32), default="playwright", nullable=False)
 
 
@@ -429,7 +430,7 @@ class UsageRecord(Base, TimestampMixin):
     vlm_calls: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     tokens_used: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     gpu_seconds: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
-    storage_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    storage_bytes: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     estimated_cost_inr: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
 
 
