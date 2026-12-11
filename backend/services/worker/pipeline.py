@@ -348,7 +348,10 @@ def execute_lecture_job(job_id: str) -> Dict[str, Any]:
                     )
                     return {"status": "paused_credit_limit"}
 
-                enh_bgr = cv2.imread(kf.enhanced_image_path)
+                enh_bgr = kf.enhanced_bgr
+                kf.enhanced_bgr = None
+                if enh_bgr is None:
+                    enh_bgr = cv2.imread(kf.enhanced_image_path)
                 if enh_bgr is None:
                     enh_bgr = primary_region.rectified_image
 
@@ -585,8 +588,10 @@ def execute_lecture_job(job_id: str) -> Dict[str, Any]:
             for obs in all_observations
         ]
         tpl = "original_snapshot" if lecture.extraction_mode == "original_snapshots" else lecture.pdf_template
-        full_pdf_path = exports_dir / f"{doc.id}_{tpl}.pdf"
-        preview_pdf_path = exports_dir / f"{doc.id}_{tpl}_preview.pdf"
+        is_hybrid = bool((job.config_json or {}).get("hybrid_snapshots", False))
+        hybrid_tag = "_hybrid" if is_hybrid else ""
+        full_pdf_path = exports_dir / f"v{doc.current_version}_{doc.id}_{tpl}{hybrid_tag}.pdf"
+        preview_pdf_path = exports_dir / f"v{doc.current_version}_{doc.id}_{tpl}{hybrid_tag}_preview.pdf"
 
         rendered_pdf = render_document_pdf(
             title=doc.title,
@@ -603,7 +608,7 @@ def execute_lecture_job(job_id: str) -> Dict[str, Any]:
             output_pdf=full_pdf_path,
             preview_pdf=preview_pdf_path,
             template_name=tpl,
-            hybrid_snapshots=bool((job.config_json or {}).get("hybrid_snapshots", False)),
+            hybrid_snapshots=is_hybrid,
             preview_page_limit=doc.preview_page_limit,
         )
 

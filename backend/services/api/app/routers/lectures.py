@@ -131,7 +131,7 @@ def _assemble_chunked_parts_sync(stage_dir: Path, dest_path: Path, total_chunks:
             part_path = stage_dir / f"part_{idx:06d}.bin"
             with part_path.open("rb") as in_fh:
                 while True:
-                    buf = in_fh.read(1024 * 1024)
+                    buf = in_fh.read(4 * 1024 * 1024)
                     if not buf:
                         break
                     total_written += len(buf)

@@ -46,9 +46,12 @@ def enhance_board_image(
     work = cv2.cvtColor(merged, cv2.COLOR_LAB2BGR)
 
     if board_type == "whiteboard":
-        # Gentle background illumination estimation via large morphological closing
+        # Fast illumination estimation via 4x downscaled median blur
         gray = cv2.cvtColor(work, cv2.COLOR_BGR2GRAY)
-        bg = cv2.medianBlur(gray, 31)
+        sh, sw = max(16, gray.shape[0] // 4), max(16, gray.shape[1] // 4)
+        small_gray = cv2.resize(gray, (sw, sh), interpolation=cv2.INTER_AREA)
+        small_bg = cv2.medianBlur(small_gray, 9)
+        bg = cv2.resize(small_bg, (gray.shape[1], gray.shape[0]), interpolation=cv2.INTER_LINEAR)
         normalized = cv2.divide(gray, np.maximum(bg, 1), scale=255)
         # Blend normalized luminance back gently to keep colored ink intact while brightening uneven shadows
         work_hsv = cv2.cvtColor(work, cv2.COLOR_BGR2HSV)

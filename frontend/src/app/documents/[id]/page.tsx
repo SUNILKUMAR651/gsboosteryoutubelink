@@ -45,7 +45,9 @@ export default function DocumentStudioPage() {
   const [pageSize, setPageSize] = useState("A4_PORTRAIT");
   const [hybridSnapshots, setHybridSnapshots] = useState(false);
   const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
+  const [pdfPreviewKey, setPdfPreviewKey] = useState<string | null>(null);
   const [pdfMeta, setPdfMeta] = useState<any>(null);
+  const [exportingFormat, setExportingFormat] = useState<string | null>(null);
   const [pdfZoom, setPdfZoom] = useState(100);
   const [fullscreenPdf, setFullscreenPdf] = useState(false);
   const [preferSvg, setPreferSvg] = useState(true);
@@ -197,6 +199,17 @@ export default function DocumentStudioPage() {
   const handleExport = async (format: "pdf" | "docx" | "md" | "txt" | "json", openPreview = false) => {
     setErrorMsg(null);
     setStatusMsg(null);
+    const currentKey = `${templateName}|${pageSize}|${hybridSnapshots}|v${doc?.current_version ?? 1}|${Boolean(doc?.is_unlocked)}`;
+
+    if (format === "pdf" && !openPreview && pdfBlobUrl && pdfPreviewKey === currentKey) {
+      const a = document.createElement("a");
+      a.href = pdfBlobUrl;
+      a.download = `${(doc?.title || "boardverse_notes").replace(/\s+/g, "_")}.pdf`;
+      a.click();
+      return;
+    }
+
+    setExportingFormat(format);
     try {
       const exp = await apiFetch(`/documents/${docId}/export`, {
         method: "POST",
@@ -218,6 +231,7 @@ export default function DocumentStudioPage() {
       if (format === "pdf" && openPreview) {
         if (pdfBlobUrl) URL.revokeObjectURL(pdfBlobUrl);
         setPdfBlobUrl(url);
+        setPdfPreviewKey(currentKey);
         setPdfMeta(exp);
       } else {
         const a = document.createElement("a");
@@ -228,6 +242,8 @@ export default function DocumentStudioPage() {
       }
     } catch (err: any) {
       setErrorMsg(err.message);
+    } finally {
+      setExportingFormat(null);
     }
   };
 
@@ -528,10 +544,11 @@ export default function DocumentStudioPage() {
                 </label>
                 <button
                   onClick={() => handleExport("pdf", true)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-800 px-3 py-1.5 font-semibold text-white"
+                  disabled={exportingFormat !== null}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-800 px-3 py-1.5 font-semibold text-white disabled:opacity-60"
                 >
                   <Eye className="h-3.5 w-3.5" />
-                  Refresh PDF Preview
+                  {exportingFormat === "pdf" ? "Rendering..." : "Refresh PDF Preview"}
                 </button>
               </div>
 
@@ -548,18 +565,20 @@ export default function DocumentStudioPage() {
                 </button>
                 <button
                   onClick={() => handleExport("pdf", false)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-800 px-3 py-1.5 font-semibold text-white"
+                  disabled={exportingFormat !== null}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-800 px-3 py-1.5 font-semibold text-white disabled:opacity-60"
                 >
                   <Download className="h-3.5 w-3.5" />
-                  PDF
+                  {exportingFormat === "pdf" ? "Generating..." : "PDF"}
                 </button>
                 {(["docx", "md", "txt", "json"] as const).map((fmt) => (
                   <button
                     key={fmt}
                     onClick={() => handleExport(fmt, false)}
-                    className="rounded-lg border border-[var(--bv-border)] px-2.5 py-1.5 font-semibold uppercase hover:bg-[var(--bv-surface-muted)]"
+                    disabled={exportingFormat !== null}
+                    className="rounded-lg border border-[var(--bv-border)] px-2.5 py-1.5 font-semibold uppercase hover:bg-[var(--bv-surface-muted)] disabled:opacity-60"
                   >
-                    {fmt}
+                    {exportingFormat === fmt ? `${fmt}...` : fmt}
                   </button>
                 ))}
               </div>

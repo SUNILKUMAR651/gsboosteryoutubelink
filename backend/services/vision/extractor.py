@@ -33,6 +33,7 @@ class ExtractedKeyframe:
     quality: FrameQualityMetrics
     recovered_from_occlusion: bool = False
     is_pre_erase_retention: bool = False
+    enhanced_bgr: Optional[np.ndarray] = field(default=None, repr=False)
 
 
 def compute_phash(image_bgr: np.ndarray) -> str:
@@ -106,32 +107,72 @@ def extract_adaptive_frames_for_chunk(
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
     keyframes: List[ExtractedKeyframe] = []
 
-    # Candidate frames sampled during probe pass
+    # Candidate frames sampled during probe pass using sequential grab/retrieve to avoid H.264 re-seeks
     raw_samples: List[tuple[int, float, np.ndarray, float, float, str]] = []
     prev_probe_bgr: Optional[np.ndarray] = None
+    prev_probe_gray: Optional[np.ndarray] = None
     prev_edge = 0.0
     last_kept_ts = -999.0
+    last_read_idx = -1
+
+    start_idx = min(max(0, int(round(chunk.start_sec * fps))), max(0, total_frames - 1)) if total_frames > 0 else int(round(chunk.start_sec * fps))
+    if start_idx > 0:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, start_idx)
+    cur_pos = start_idx
 
     t = chunk.start_sec
     while t <= chunk.end_sec + 1e-4:
         if cancel_check and cancel_check():
             break
         frame_idx = min(max(0, int(round(t * fps))), max(0, total_frames - 1)) if total_frames > 0 else int(round(t * fps))
-        cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
-        ok, frame_bgr = cap.read()
+
+        if frame_idx == last_read_idx and prev_probe_bgr is not None:
+            frame_bgr = prev_probe_bgr
+            ok = True
+        elif frame_idx < cur_pos or (frame_idx - cur_pos) > 150:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
+            ok, frame_bgr = cap.read()
+            cur_pos = frame_idx + 1
+        else:
+            ok = True
+            while cur_pos < frame_idx:
+                if not cap.grab():
+                    ok = False
+                    break
+                cur_pos += 1
+            if ok:
+                ok = cap.grab()
+                if ok:
+                    ok, frame_bgr = cap.retrieve()
+                    cur_pos += 1
+                else:
+                    frame_bgr = None
+            else:
+                frame_bgr = None
+
         if not ok or frame_bgr is None:
             break
+        last_read_idx = frame_idx
 
-        cur_edge = _edge_density(frame_bgr)
+        cur_gray = cv2.cvtColor(cv2.resize(frame_bgr, (320, 180)), cv2.COLOR_BGR2GRAY)
+        cur_edge = float(np.count_nonzero(cv2.Canny(cur_gray, 50, 150))) / float(cur_gray.size)
         if prev_probe_bgr is None:
             raw_samples.append((frame_idx, round(t, 3), frame_bgr, 0.0, cur_edge, "chunk_start"))
             prev_probe_bgr = frame_bgr
+            prev_probe_gray = cur_gray
             prev_edge = cur_edge
             last_kept_ts = t
         else:
-            sim = compute_ssim_fast(prev_probe_bgr, frame_bgr)
+            diff_small = cv2.absdiff(prev_probe_gray, cur_gray)  # type: ignore[arg-type]
+            mean_diff = float(np.mean(diff_small))
             edge_delta = cur_edge - prev_edge
-            changed_px, max_cell_mad = _local_writing_change(prev_probe_bgr, frame_bgr)
+            if mean_diff < 0.6 and abs(edge_delta) < 0.0015 and (t - last_kept_ts) < static_min_gap_sec:
+                sim = 0.998
+                changed_px = 0
+                max_cell_mad = 0.0
+            else:
+                sim = compute_ssim_fast(prev_probe_bgr, frame_bgr)
+                changed_px, max_cell_mad = _local_writing_change(prev_probe_bgr, frame_bgr)
             reason = ""
             # Pre-erase retention: if edges drop sharply (content erased or cleared), ensure previous frame was saved
             if prev_edge > 0.004 and edge_delta < -0.35 * prev_edge:
@@ -150,6 +191,7 @@ def extract_adaptive_frames_for_chunk(
                 last_kept_ts = t
 
             prev_probe_bgr = frame_bgr
+            prev_probe_gray = cur_gray
             prev_edge = cur_edge
 
         t += probe_step_sec
@@ -211,8 +253,9 @@ def extract_adaptive_frames_for_chunk(
         frame_id = f"c{chunk.chunk_index}_f{frame_idx}"
         raw_path = output_dir / f"{frame_id}_raw.png"
         enh_path = output_dir / f"{frame_id}_enh.png"
-        cv2.imwrite(str(raw_path), frame_bgr)
-        cv2.imwrite(str(enh_path), enh.enhanced_bgr)
+        png_flags = [cv2.IMWRITE_PNG_COMPRESSION, 1]
+        cv2.imwrite(str(raw_path), frame_bgr, png_flags)
+        cv2.imwrite(str(enh_path), enh.enhanced_bgr, png_flags)
 
         phash = compute_phash(board_img)
         prev_kept_board = board_img.copy()
@@ -232,6 +275,7 @@ def extract_adaptive_frames_for_chunk(
                 quality=q,
                 recovered_from_occlusion=recovered,
                 is_pre_erase_retention=(reason == "pre_erasure_peak"),
+                enhanced_bgr=enh.enhanced_bgr,
             )
         )
 

@@ -58,10 +58,10 @@ def classify_line_block_type(text: str, bbox: Dict[str, float], line_index: int)
 
 
 def _compute_image_cache_key(image_bgr: np.ndarray, mode: str, lang: str, model_tag: str) -> str:
-    ok, buf = cv2.imencode(".png", image_bgr)
-    raw = buf.tobytes() if ok else image_bgr.tobytes()
-    h = hashlib.sha256(raw + f"|{mode}|{lang}|{model_tag}".encode("utf-8")).hexdigest()
-    return f"ocr:{h}"
+    contig = np.ascontiguousarray(image_bgr)
+    digest = hashlib.sha256(memoryview(contig))
+    digest.update(f"|{image_bgr.shape}|{mode}|{lang}|{model_tag}".encode("utf-8"))
+    return f"ocr:{digest.hexdigest()}"
 
 
 def _convert_lines_to_structured_blocks(

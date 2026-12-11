@@ -9,7 +9,8 @@ const RAW_API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || DEFAULT_PROD_API)
 export const API_BASE_URL = RAW_API_BASE;
 export const API_PREFIX = RAW_API_BASE ? `${RAW_API_BASE}/api/v1` : "/api/v1";
 
-const CHUNK_SIZE_BYTES = 1024 * 1024; // 1 MB chunks prevent proxy/gateway timeouts on slow connections
+const CHUNK_SIZE_BYTES = 1024 * 1024 * 2; // 2 MB chunks uploaded in parallel for fast throughput
+const UPLOAD_CONCURRENCY = 4;
 const TRANSIENT_HTTP_STATUSES = new Set([502, 503, 504, 520, 522, 524]);
 
 export interface UploadProgressState {
@@ -415,22 +416,43 @@ async function uploadFileViaChunks(
     throw err;
   }
 
-  for (let idx = 0; idx < totalChunks; idx++) {
-    const start = idx * CHUNK_SIZE_BYTES;
-    const end = Math.min(file.size, start + CHUNK_SIZE_BYTES);
-    await uploadSingleChunkWithRetry(initRes.upload_id, idx, file.slice(start, end), file.name, () => {
-      const batchLoaded = offsetBytes + end;
-      const pct = totalBatchBytes > 0 ? Math.min(98, Math.round((batchLoaded / totalBatchBytes) * 100)) : 0;
-      onProgress?.({
-        phase: "uploading",
-        percent: pct,
-        loadedBytes: batchLoaded,
-        totalBytes: totalBatchBytes,
-        filename: file.name,
-        message: `Uploading '${file.name}' (${pct}% · chunk ${idx + 1}/${totalChunks})...`,
-      });
+  const uploadedPerChunk = new Array<number>(totalChunks).fill(0);
+  let nextChunk = 0;
+
+  const reportAggregateProgress = () => {
+    const uploadedBytes = uploadedPerChunk.reduce((acc, v) => acc + v, 0);
+    const completedChunks = uploadedPerChunk.filter((v, i) => {
+      const start = i * CHUNK_SIZE_BYTES;
+      const expected = Math.min(file.size, start + CHUNK_SIZE_BYTES) - start;
+      return v >= expected;
+    }).length;
+    const batchLoaded = offsetBytes + uploadedBytes;
+    const pct = totalBatchBytes > 0 ? Math.min(98, Math.round((batchLoaded / totalBatchBytes) * 100)) : 0;
+    onProgress?.({
+      phase: "uploading",
+      percent: pct,
+      loadedBytes: batchLoaded,
+      totalBytes: totalBatchBytes,
+      filename: file.name,
+      message: `Uploading '${file.name}' (${pct}% · ${completedChunks}/${totalChunks} chunks)...`,
     });
-  }
+  };
+
+  const worker = async () => {
+    while (nextChunk < totalChunks) {
+      const idx = nextChunk++;
+      const start = idx * CHUNK_SIZE_BYTES;
+      const end = Math.min(file.size, start + CHUNK_SIZE_BYTES);
+      const chunkLen = end - start;
+      await uploadSingleChunkWithRetry(initRes.upload_id, idx, file.slice(start, end), file.name, () => {
+        uploadedPerChunk[idx] = chunkLen;
+        reportAggregateProgress();
+      });
+    }
+  };
+
+  const workerCount = Math.min(UPLOAD_CONCURRENCY, totalChunks);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
   onProgress?.({
     phase: "inspecting",
@@ -503,13 +525,12 @@ export async function uploadLectureFiles(
 ): Promise<{ sources: any[] }> {
   const totalBytes = files.reduce((acc, f) => acc + f.size, 0);
   onProgress?.({
-    phase: "waking",
-    percent: 0,
+    phase: "uploading",
+    percent: 1,
     loadedBytes: 0,
     totalBytes,
-    message: "Connecting to backend server...",
+    message: `Preparing upload (${files.length} file${files.length === 1 ? "" : "s"})...`,
   });
-  await wakeUpBackend();
 
   const sources: any[] = [];
   let offsetBytes = 0;
@@ -517,7 +538,31 @@ export async function uploadLectureFiles(
   for (const file of files) {
     let source: any = null;
     if (file.size > CHUNK_SIZE_BYTES) {
-      source = await uploadFileViaChunks(file, permissionConfirmed, offsetBytes, totalBytes, onProgress);
+      try {
+        source = await uploadFileViaChunks(file, permissionConfirmed, offsetBytes, totalBytes, onProgress);
+      } catch (err) {
+        if (err instanceof HttpStatusError && err.status === 401) {
+          throw err;
+        }
+        // If backend was cold-starting, wake it up once and retry chunked upload
+        const isTransient =
+          (err instanceof HttpStatusError && TRANSIENT_HTTP_STATUSES.has(err.status)) ||
+          (err instanceof Error && err.message.includes("Could not reach"));
+        if (isTransient) {
+          onProgress?.({
+            phase: "waking",
+            percent: 0,
+            loadedBytes: offsetBytes,
+            totalBytes,
+            filename: file.name,
+            message: "Waking up backend server and retrying upload...",
+          });
+          await wakeUpBackend();
+          source = await uploadFileViaChunks(file, permissionConfirmed, offsetBytes, totalBytes, onProgress);
+        } else {
+          throw err;
+        }
+      }
     }
     if (!source) {
       source = await uploadSingleFileDirect(file, permissionConfirmed, offsetBytes, totalBytes, onProgress);

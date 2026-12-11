@@ -323,3 +323,63 @@ def test_chunked_video_upload_and_cors_config(tmp_path: Path, monkeypatch):
 
     db.close()
     get_settings.cache_clear()
+
+
+def test_cached_export_reuse_and_version_invalidation(tmp_path: Path, monkeypatch):
+    """Verify repeated exports reuse matching versioned PDF/DOCX artifacts and invalidate on edit."""
+    from services.api.app.core.config import get_settings
+    from services.api.app.db.models import ExtractedBlock
+    from services.api.app.routers.documents import export_document
+    from services.api.app.schemas import ExportDocumentRequest
+
+    monkeypatch.setenv("LOCAL_STORAGE_DIR", str(tmp_path / "storage"))
+    get_settings.cache_clear()
+
+    db = _make_test_db(tmp_path)
+    user = User(email="excache@example.com", password_hash=hash_password("StrongPass123"), role="free_user")
+    db.add(user)
+    db.flush()
+    src = LectureSource(owner_id=user.id, source_type="local_upload", title="Fast Export", permission_confirmed=True)
+    db.add(src)
+    db.flush()
+    lec = Lecture(owner_id=user.id, source_id=src.id, title="Fast Export", subject="Math")
+    db.add(lec)
+    db.flush()
+    doc = Document(lecture_id=lec.id, owner_id=user.id, title="Fast Export", is_unlocked=True, current_version=1)
+    db.add(doc)
+    db.flush()
+    db.add(
+        ExtractedBlock(
+            document_id=doc.id,
+            job_id="job-1",
+            block_id="b0",
+            block_type="equation",
+            original_text="2x = 10",
+            latex="2x = 10",
+            language="en",
+            timestamp_start=1.0,
+            timestamp_end=2.0,
+            reading_order=0,
+            confidence=0.95,
+            source_frame_id="f0",
+            source_image_reference="",
+        )
+    )
+    db.commit()
+
+    first_pdf = export_document(doc.id, ExportDocumentRequest(export_format="pdf"), current_user=user, db=db)
+    second_pdf = export_document(doc.id, ExportDocumentRequest(export_format="pdf"), current_user=user, db=db)
+    assert first_pdf["export_id"] == second_pdf["export_id"]
+
+    first_docx = export_document(doc.id, ExportDocumentRequest(export_format="docx"), current_user=user, db=db)
+    second_docx = export_document(doc.id, ExportDocumentRequest(export_format="docx"), current_user=user, db=db)
+    assert first_docx["export_id"] == second_docx["export_id"]
+
+    # Version bump must invalidate export cache cleanly
+    doc.current_version = 2
+    db.commit()
+    v2_pdf = export_document(doc.id, ExportDocumentRequest(export_format="pdf"), current_user=user, db=db)
+    assert v2_pdf["export_id"] != first_pdf["export_id"]
+
+    db.close()
+    get_settings.cache_clear()

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+from functools import lru_cache
 import html
 import os
 import shutil
@@ -9,6 +10,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+import cv2
 
 from pypdf import PdfReader, PdfWriter
 from reportlab.lib import colors
@@ -38,14 +41,25 @@ def _encode_image_data_uri(image_path: str) -> Optional[str]:
     if not p.exists() or not p.is_file():
         return None
     try:
-        data = p.read_bytes()
-        b64 = base64.b64encode(data).decode("ascii")
+        raw_bytes = p.read_bytes()
+        if len(raw_bytes) > 120 * 1024 and p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}:
+            img = cv2.imread(str(p))
+            if img is not None:
+                h, w = img.shape[:2]
+                if w > 960:
+                    scale = 960.0 / float(w)
+                    img = cv2.resize(img, (960, max(1, int(round(h * scale)))), interpolation=cv2.INTER_AREA)
+                ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 82])
+                if ok:
+                    return f"data:image/jpeg;base64,{base64.b64encode(buf.tobytes()).decode('ascii')}"
+        b64 = base64.b64encode(raw_bytes).decode("ascii")
         ext = p.suffix.lower().lstrip(".") or "png"
         return f"data:image/{ext};base64,{b64}"
     except Exception:
         return None
 
 
+@lru_cache(maxsize=1)
 def _find_local_katex_assets() -> tuple[str, str]:
     candidates = [
         ROOT_DIR.parent / "frontend" / "node_modules" / "katex" / "dist",
@@ -432,7 +446,7 @@ def _find_browser_executable() -> Optional[str]:
     return None
 
 
-def _render_via_headless_browser(html_content: str, output_pdf: Path, page_size: str) -> bool:
+def _render_via_headless_browser(html_content: str, output_pdf: Path, page_size: str, *, has_katex: bool = False) -> bool:
     browser_exe = _find_browser_executable()
     if not browser_exe:
         return False
@@ -441,18 +455,25 @@ def _render_via_headless_browser(html_content: str, output_pdf: Path, page_size:
         html_file = Path(tmpdir) / "note.html"
         html_file.write_text(html_content, encoding="utf-8")
 
-        # Use direct headless Chromium/Chrome/Edge CLI first with strict timeout (avoids Playwright IPC pipe hangs)
+        # Use direct headless Chromium/Chrome/Edge CLI with strict timeout (avoids Playwright IPC pipe hangs)
         try:
             cmd = [
                 browser_exe,
                 "--headless=new",
                 "--disable-gpu",
                 "--no-sandbox",
-                "--virtual-time-budget=2000",
+                "--disable-extensions",
+                "--disable-background-networking",
+                "--disable-sync",
+                "--metrics-recording-only",
+                "--no-first-run",
+                "--mute-audio",
                 f"--print-to-pdf={output_pdf}",
                 "--no-pdf-header-footer",
-                html_file.as_uri(),
             ]
+            if has_katex:
+                cmd.append("--virtual-time-budget=350")
+            cmd.append(html_file.as_uri())
             subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=20, check=False)
             if output_pdf.exists() and output_pdf.stat().st_size > 500:
                 return True
@@ -565,6 +586,7 @@ def render_document_pdf(
     rendered = False
 
     if settings.ENABLE_PLAYWRIGHT_PDF:
+        _, katex_js = _find_local_katex_assets()
         html_doc = build_pdf_html(
             title=title,
             metadata=metadata,
@@ -576,7 +598,7 @@ def render_document_pdf(
             include_source_timestamps=include_source_timestamps,
             include_toc=include_toc,
         )
-        rendered = _render_via_headless_browser(html_doc, output_pdf, page_size)
+        rendered = _render_via_headless_browser(html_doc, output_pdf, page_size, has_katex=bool(katex_js))
         if rendered:
             renderer_used = "playwright_chromium"
 

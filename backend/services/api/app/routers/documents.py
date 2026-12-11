@@ -400,15 +400,53 @@ def export_document(
         )
 
     settings = get_settings()
+    want_hybrid = bool(payload.export_format == "pdf" and payload.hybrid_snapshots)
+    version_prefix = f"v{doc.current_version}_"
+
+    # Reuse existing rendered artifact when document version and export settings match
+    recent_exports = (
+        db.query(PdfExport)
+        .filter(
+            PdfExport.document_id == doc.id,
+            PdfExport.export_format == payload.export_format,
+            PdfExport.template_name == payload.template_name,
+            PdfExport.page_size == payload.page_size,
+        )
+        .order_by(PdfExport.created_at.desc())
+        .limit(5)
+        .all()
+    )
+    for cached_exp in recent_exports:
+        fname = Path(cached_exp.file_path).name
+        if not fname.startswith(version_prefix):
+            continue
+        if payload.export_format == "pdf" and (("_hybrid" in fname) != want_hybrid):
+            continue
+        file_ok = Path(cached_exp.file_path).exists()
+        prev_ok = doc.is_unlocked or (
+            bool(cached_exp.preview_file_path) and Path(cached_exp.preview_file_path).exists()
+        )
+        if file_ok and prev_ok:
+            sig, expires = sign_download_token(cached_exp.id, current_user.id)
+            return {
+                "export_id": cached_exp.id,
+                "export_format": cached_exp.export_format,
+                "page_count": cached_exp.page_count,
+                "is_unlocked": doc.is_unlocked,
+                "authorized_pages": cached_exp.page_count if doc.is_unlocked else min(doc.preview_page_limit, cached_exp.page_count),
+                "download_url": f"{settings.API_V1_PREFIX}/exports/{cached_exp.id}/download?expires={expires}&sig={sig}",
+                "expires_at": expires,
+            }
+
     lecture = db.query(Lecture).filter(Lecture.id == doc.lecture_id).first()
     source = db.query(LectureSource).filter(LectureSource.id == lecture.source_id).first() if lecture else None
     blocks = db.query(ExtractedBlock).filter(ExtractedBlock.document_id == doc.id).order_by(ExtractedBlock.reading_order.asc()).all()
-    latest_job = db.query(ProcessingJob).filter(ProcessingJob.lecture_id == doc.lecture_id).order_by(ProcessingJob.created_at.desc()).first()
-    frames = (
-        db.query(VideoFrame).filter(VideoFrame.job_id == latest_job.id).order_by(VideoFrame.timestamp_sec.asc()).all()
-        if latest_job
-        else []
-    )
+
+    frames = []
+    if payload.export_format == "pdf" and (payload.template_name == "original_snapshot" or payload.hybrid_snapshots):
+        latest_job = db.query(ProcessingJob).filter(ProcessingJob.lecture_id == doc.lecture_id).order_by(ProcessingJob.created_at.desc()).first()
+        if latest_job:
+            frames = db.query(VideoFrame).filter(VideoFrame.job_id == latest_job.id).order_by(VideoFrame.timestamp_sec.asc()).all()
 
     block_dicts = [
         {
@@ -442,8 +480,9 @@ def export_document(
     renderer_used = payload.export_format
 
     if payload.export_format == "pdf":
-        full_pdf = export_dir / f"{export_id}_{payload.template_name}.pdf"
-        prev_pdf = export_dir / f"{export_id}_{payload.template_name}_preview.pdf"
+        hybrid_tag = "_hybrid" if payload.hybrid_snapshots else ""
+        full_pdf = export_dir / f"{version_prefix}{export_id}_{payload.template_name}{hybrid_tag}.pdf"
+        prev_pdf = export_dir / f"{version_prefix}{export_id}_{payload.template_name}{hybrid_tag}_preview.pdf"
         frame_dicts = [{"timestamp_sec": f.timestamp_sec, "raw_image_path": f.raw_image_path, "enhanced_image_path": f.enhanced_image_path} for f in frames]
         rendered = render_document_pdf(
             title=doc.title,
@@ -464,13 +503,13 @@ def export_document(
         page_count = rendered.page_count
         renderer_used = rendered.renderer_used
     elif payload.export_format == "docx":
-        out_path = export_docx(doc.title, metadata, block_dicts, export_dir / f"{export_id}.docx")
+        out_path = export_docx(doc.title, metadata, block_dicts, export_dir / f"{version_prefix}{export_id}.docx")
     elif payload.export_format == "md":
-        out_path = export_markdown(doc.title, metadata, block_dicts, export_dir / f"{export_id}.md")
+        out_path = export_markdown(doc.title, metadata, block_dicts, export_dir / f"{version_prefix}{export_id}.md")
     elif payload.export_format == "txt":
-        out_path = export_plain_text(doc.title, metadata, block_dicts, export_dir / f"{export_id}.txt")
+        out_path = export_plain_text(doc.title, metadata, block_dicts, export_dir / f"{version_prefix}{export_id}.txt")
     else:
-        out_path = export_structured_json(doc.title, metadata, block_dicts, export_dir / f"{export_id}.json")
+        out_path = export_structured_json(doc.title, metadata, block_dicts, export_dir / f"{version_prefix}{export_id}.json")
 
     export_row = PdfExport(
         document_id=doc.id,
